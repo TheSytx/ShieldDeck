@@ -1,0 +1,369 @@
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { normalizeSeverity, type SeverityLevel } from '@shielddeck/shared';
+import { env } from '../config/env.js';
+import { runtimeCache } from '../lib/cache.js';
+import { getSetting, setSetting } from '../lib/settings-store.js';
+
+const SIX_HOURS_MS = 6 * 60 * 60 * 1000;
+
+export interface TrivyParsedFinding {
+  cveId: string;
+  pkgName: string;
+  pkgPath: string | null;
+  installedVersion: string;
+  fixedVersion: string | null;
+  isFixable: boolean;
+  severity: SeverityLevel;
+  cvssScore: number | null;
+  cvssVector: string | null;
+  title: string | null;
+  description: string | null;
+  primaryUrl: string | null;
+  references: string[];
+  publishedDate: string | null;
+}
+
+export interface TrivyScanOutcome {
+  findings: TrivyParsedFinding[];
+  warning: string | null;
+}
+
+interface RawTrivyVuln {
+  VulnerabilityID?: string;
+  PkgName?: string;
+  PkgPath?: string;
+  InstalledVersion?: string;
+  FixedVersion?: string;
+  Severity?: string;
+  Title?: string;
+  Description?: string;
+  PrimaryURL?: string;
+  References?: string[];
+  PublishedDate?: string;
+  CVSS?: Record<
+    string,
+    {
+      V3Score?: number;
+      V3Vector?: string;
+      V2Score?: number;
+      V2Vector?: string;
+    }
+  >;
+}
+
+interface RawTrivyReport {
+  Results?: Array<{
+    Target?: string;
+    Vulnerabilities?: RawTrivyVuln[];
+  }>;
+}
+
+function runProcess(
+  command: string,
+  args: string[],
+  timeoutMs = 10 * 60 * 1000,
+): Promise<{ stdout: string; stderr: string; code: number }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: {
+        ...process.env,
+        TRIVY_CACHE_DIR: env.trivyCacheDir,
+        TRIVY_NO_PROGRESS: 'true',
+      },
+    });
+
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+    let settled = false;
+
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      child.kill('SIGKILL');
+      reject(new Error(`Trivy timed out after ${Math.round(timeoutMs / 1000)}s`));
+    }, timeoutMs);
+
+    child.stdout.on('data', (chunk: Buffer) => stdoutChunks.push(chunk));
+    child.stderr.on('data', (chunk: Buffer) => stderrChunks.push(chunk));
+
+    child.on('error', (err) => {
+      clearTimeout(timer);
+      if (settled) return;
+      settled = true;
+      reject(err);
+    });
+
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (settled) return;
+      settled = true;
+      resolve({
+        stdout: Buffer.concat(stdoutChunks).toString('utf8'),
+        stderr: Buffer.concat(stderrChunks).toString('utf8'),
+        code: code ?? 1,
+      });
+    });
+  });
+}
+
+export async function getTrivyVersion(): Promise<string | null> {
+  const cached = runtimeCache.get('trivy_version');
+  if (cached) return cached;
+
+  try {
+    const res = await runProcess(env.trivyBin, ['--version'], 10000);
+    if (res.code === 0) {
+      const match = res.stdout.match(/Version:\s*([^\s\r\n]+)/i);
+      const version = match?.[1] ?? res.stdout.split(/\r?\n/)[0]?.trim() ?? null;
+      if (version) {
+        runtimeCache.set('trivy_version', version);
+        return version;
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function getDbMetadataTimestamp(): number | null {
+  const metadataPath = path.join(env.trivyCacheDir, 'db', 'metadata.json');
+  try {
+    if (fs.existsSync(metadataPath)) {
+      const parsed = JSON.parse(fs.readFileSync(metadataPath, 'utf8')) as {
+        UpdatedAt?: string;
+        DownloadedAt?: string;
+      };
+      const ts = parsed.DownloadedAt ?? parsed.UpdatedAt;
+      if (ts) {
+        const ms = Date.parse(ts);
+        if (Number.isFinite(ms)) return ms;
+      }
+      return fs.statSync(metadataPath).mtimeMs;
+    }
+  } catch {
+    // Fall back to app setting timestamp
+  }
+
+  const saved = getSetting('trivy_db_updated_at');
+  if (saved) {
+    const ms = Date.parse(saved);
+    if (Number.isFinite(ms)) return ms;
+  }
+
+  return null;
+}
+
+export async function ensureTrivyDbFresh(
+  onLog?: (line: string) => void,
+  force = false,
+): Promise<void> {
+  const dbFile = path.join(env.trivyCacheDir, 'db', 'trivy.db');
+  const lastUpdatedMs = getDbMetadataTimestamp();
+  const dbExists = fs.existsSync(dbFile);
+  const isFresh =
+    !force &&
+    dbExists &&
+    lastUpdatedMs !== null &&
+    Date.now() - lastUpdatedMs < SIX_HOURS_MS;
+
+  if (isFresh) {
+    onLog?.('[trivy] Vulnerability DB cache is fresh (<6h); skipping DB download.');
+    return;
+  }
+
+  onLog?.('[trivy] Updating vulnerability database cache...');
+  const res = await runProcess(
+    env.trivyBin,
+    [
+      'image',
+      '--download-db-only',
+      '--skip-java-db-update',
+      '--no-progress',
+      '--cache-dir',
+      env.trivyCacheDir,
+    ],
+    5 * 60 * 1000,
+  );
+
+  if (res.code !== 0) {
+    const detail = (res.stderr || res.stdout).trim();
+    throw new Error(`Failed to update Trivy DB: ${detail || `exit code ${res.code}`}`);
+  }
+
+  const now = new Date().toISOString();
+  setSetting('trivy_db_updated_at', now);
+  onLog?.('[trivy] Vulnerability database updated successfully.');
+}
+
+function extractCvss(cvss?: RawTrivyVuln['CVSS']): {
+  score: number | null;
+  vector: string | null;
+} {
+  if (!cvss) return { score: null, vector: null };
+  const preferredSources = ['nvd', 'ghsa', 'redhat', 'ubuntu', 'bitnami'];
+  for (const source of preferredSources) {
+    const entry = cvss[source];
+    if (entry?.V3Score !== undefined) {
+      return { score: entry.V3Score, vector: entry.V3Vector ?? null };
+    }
+  }
+  for (const entry of Object.values(cvss)) {
+    if (entry?.V3Score !== undefined) {
+      return { score: entry.V3Score, vector: entry.V3Vector ?? null };
+    }
+    if (entry?.V2Score !== undefined) {
+      return { score: entry.V2Score, vector: entry.V2Vector ?? null };
+    }
+  }
+  return { score: null, vector: null };
+}
+
+function parseTrivyReport(stdout: string): TrivyParsedFinding[] {
+  const trimmed = stdout.trim();
+  if (!trimmed) return [];
+
+  const report = JSON.parse(trimmed) as RawTrivyReport;
+  const findings: TrivyParsedFinding[] = [];
+
+  for (const result of report.Results ?? []) {
+    for (const vuln of result.Vulnerabilities ?? []) {
+      if (!vuln.VulnerabilityID || !vuln.PkgName) continue;
+      const fixedVersion = vuln.FixedVersion?.trim() || null;
+      const cvss = extractCvss(vuln.CVSS);
+      const references = Array.from(
+        new Set(
+          [vuln.PrimaryURL, ...(vuln.References ?? [])].filter(
+            (url): url is string => Boolean(url && url.startsWith('http')),
+          ),
+        ),
+      ).slice(0, 12);
+
+      findings.push({
+        cveId: vuln.VulnerabilityID.trim(),
+        pkgName: vuln.PkgName.trim(),
+        pkgPath: vuln.PkgPath?.trim() || result.Target || null,
+        installedVersion: vuln.InstalledVersion?.trim() || 'unknown',
+        fixedVersion,
+        isFixable: Boolean(fixedVersion),
+        severity: normalizeSeverity(vuln.Severity),
+        cvssScore: cvss.score,
+        cvssVector: cvss.vector,
+        title: vuln.Title?.trim() || null,
+        description: vuln.Description?.trim() || null,
+        primaryUrl: vuln.PrimaryURL?.trim() || references[0] || null,
+        references,
+        publishedDate: vuln.PublishedDate?.trim() || null,
+      });
+    }
+  }
+
+  return findings;
+}
+
+const COMMON_SCAN_FLAGS = [
+  '--skip-db-update',
+  '--skip-java-db-update',
+  '--scanners',
+  'vuln',
+  '--no-progress',
+  '--format',
+  'json',
+];
+
+export async function runTrivyRootfs(
+  rootfsDir: string,
+  onLog?: (line: string) => void,
+): Promise<TrivyScanOutcome> {
+  onLog?.(`[trivy] Running rootfs scan on staged OS metadata...`);
+  const res = await runProcess(env.trivyBin, [
+    'rootfs',
+    ...COMMON_SCAN_FLAGS,
+    '--cache-dir',
+    env.trivyCacheDir,
+    rootfsDir,
+  ]);
+
+  if (res.code !== 0) {
+    const detail = (res.stderr || res.stdout).trim();
+    throw new Error(`Trivy rootfs failed: ${detail || `exit code ${res.code}`}`);
+  }
+
+  return {
+    findings: parseTrivyReport(res.stdout),
+    warning: null,
+  };
+}
+
+export async function runTrivyFs(
+  fsDir: string,
+  onLog?: (line: string) => void,
+): Promise<TrivyScanOutcome> {
+  onLog?.(`[trivy] Running fs scan on staged Node.js lockfile...`);
+  const res = await runProcess(env.trivyBin, [
+    'fs',
+    ...COMMON_SCAN_FLAGS,
+    '--cache-dir',
+    env.trivyCacheDir,
+    fsDir,
+  ]);
+
+  if (res.code !== 0) {
+    const detail = (res.stderr || res.stdout).trim();
+    throw new Error(`Trivy fs failed: ${detail || `exit code ${res.code}`}`);
+  }
+
+  return {
+    findings: parseTrivyReport(res.stdout),
+    warning: null,
+  };
+}
+
+function isLocalOrUnreachableImageError(stderr: string): boolean {
+  const lower = stderr.toLowerCase();
+  return (
+    lower.includes('manifest unknown') ||
+    lower.includes('name unknown') ||
+    lower.includes('unauthorized') ||
+    lower.includes('denied: requested access') ||
+    lower.includes('no such image') ||
+    lower.includes('unable to find the specified image') ||
+    lower.includes('toomanyrequests') ||
+    lower.includes('not found')
+  );
+}
+
+export async function runTrivyImage(
+  imageRef: string,
+  onLog?: (line: string) => void,
+): Promise<TrivyScanOutcome> {
+  onLog?.(`[trivy] Scanning Docker image ${imageRef}...`);
+  const res = await runProcess(env.trivyBin, [
+    'image',
+    ...COMMON_SCAN_FLAGS,
+    '--cache-dir',
+    env.trivyCacheDir,
+    imageRef,
+  ]);
+
+  if (res.code !== 0) {
+    const detail = (res.stderr || res.stdout).trim();
+    if (isLocalOrUnreachableImageError(detail)) {
+      const warning = `Image "${imageRef}" could not be pulled from a public registry (likely locally built or private registry credentials required).`;
+      onLog?.(`[warn] ${warning}`);
+      return {
+        findings: [],
+        warning,
+      };
+    }
+    throw new Error(`Trivy image scan failed for ${imageRef}: ${detail || `exit code ${res.code}`}`);
+  }
+
+  return {
+    findings: parseTrivyReport(res.stdout),
+    warning: null,
+  };
+}

@@ -1,0 +1,445 @@
+import * as React from 'react';
+import { useNavigate } from 'react-router-dom';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  ArrowUpDown,
+  ChevronDown,
+  Clock,
+  Compass,
+  Loader2,
+  Pencil,
+  PlugZap,
+  Plus,
+  Radar,
+  Search,
+  Server,
+  Trash2,
+} from 'lucide-react';
+import type { ServerDto } from '@shielddeck/shared';
+import {
+  ConnectionStatusBadge,
+  SeverityBadge,
+} from '@/components/severity-badge';
+import { ServerModal } from '@/components/server-modal';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent } from '@/components/ui/card';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import { Input } from '@/components/ui/input';
+import { useToast } from '@/components/ui/toast';
+import { api } from '@/lib/api';
+import { formatRelativeTime } from '@/lib/utils';
+
+type SortOption = 'name' | 'risk' | 'lastScanned';
+
+const SORT_LABELS: Record<SortOption, string> = {
+  name: 'Name (A-Z)',
+  risk: 'Highest Risk',
+  lastScanned: 'Last Scanned',
+};
+
+export function ServersPage() {
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const { toast } = useToast();
+
+  const [search, setSearch] = React.useState('');
+  const [sortBy, setSortBy] = React.useState<SortOption>('risk');
+  const [modalOpen, setModalOpen] = React.useState(false);
+  const [editingServer, setEditingServer] = React.useState<ServerDto | null>(
+    null,
+  );
+  const [busyMap, setBusyMap] = React.useState<Record<string, boolean>>({});
+
+  const serversQuery = useQuery({
+    queryKey: ['servers'],
+    queryFn: api.servers.list,
+  });
+
+  const setBusy = (key: string, value: boolean) => {
+    setBusyMap((prev) => ({ ...prev, [key]: value }));
+  };
+
+  const handleTestConnection = async (server: ServerDto) => {
+    const key = `test-${server.id}`;
+    setBusy(key, true);
+    try {
+      const res = await api.servers.testSaved(server.id);
+      queryClient.invalidateQueries({ queryKey: ['servers'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+      toast({
+        variant: res.ok ? 'success' : 'error',
+        title: res.ok
+          ? `${server.name}: Connected`
+          : `${server.name}: Connection failed`,
+        description: res.message,
+      });
+    } catch (err) {
+      toast({
+        variant: 'error',
+        title: 'Connection test failed',
+        description: err instanceof Error ? err.message : 'Request failed',
+      });
+    } finally {
+      setBusy(key, false);
+    }
+  };
+
+  const handleDiscover = async (server: ServerDto) => {
+    const key = `discover-${server.id}`;
+    setBusy(key, true);
+    try {
+      const res = await api.servers.discover(server.id);
+      queryClient.invalidateQueries({ queryKey: ['servers'] });
+      queryClient.invalidateQueries({ queryKey: ['targets'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+      toast({
+        variant: 'success',
+        title: `Discovered targets on ${server.name}`,
+        description: `OS: ${res.osFound} · Docker: ${res.dockerFound} · Node.js: ${res.nodejsFound}${
+          res.dockerWarning ? ` (${res.dockerWarning})` : ''
+        }`,
+      });
+    } catch (err) {
+      toast({
+        variant: 'error',
+        title: `Discovery failed on ${server.name}`,
+        description: err instanceof Error ? err.message : 'SSH discovery error',
+      });
+    } finally {
+      setBusy(key, false);
+    }
+  };
+
+  const handleScanNow = async (server: ServerDto) => {
+    const key = `scan-${server.id}`;
+    setBusy(key, true);
+    try {
+      const res = await api.servers.scan(server.id);
+      queryClient.invalidateQueries({ queryKey: ['scans'] });
+      queryClient.invalidateQueries({ queryKey: ['queue-status'] });
+      toast({
+        variant: 'success',
+        title: `Scan #${res.scan.id} queued`,
+        description: `Scanning pinned targets on ${server.name}.`,
+      });
+      navigate(`/scans/${res.scan.id}`);
+    } catch (err) {
+      toast({
+        variant: 'error',
+        title: 'Could not start scan',
+        description: err instanceof Error ? err.message : 'Request failed',
+      });
+    } finally {
+      setBusy(key, false);
+    }
+  };
+
+  const deleteMutation = useMutation({
+    mutationFn: (id: number) => api.servers.remove(id),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['servers'] });
+      queryClient.invalidateQueries({ queryKey: ['targets'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+      toast({
+        variant: 'info',
+        title: 'Server deleted',
+        description: 'Associated targets and findings were removed.',
+      });
+    },
+    onError: (err) => {
+      toast({
+        variant: 'error',
+        title: 'Failed to delete server',
+        description: err instanceof Error ? err.message : 'Request failed',
+      });
+    },
+  });
+
+  const filteredServers = React.useMemo(() => {
+    const list = serversQuery.data?.servers ?? [];
+    const q = search.trim().toLowerCase();
+    const matched = q
+      ? list.filter(
+          (s) =>
+            s.name.toLowerCase().includes(q) ||
+            s.host.toLowerCase().includes(q) ||
+            (s.osName ?? '').toLowerCase().includes(q),
+        )
+      : [...list];
+
+    matched.sort((a, b) => {
+      if (sortBy === 'name') return a.name.localeCompare(b.name);
+      if (sortBy === 'lastScanned') {
+        return (b.lastScannedAt ?? '').localeCompare(a.lastScannedAt ?? '');
+      }
+      const riskA =
+        a.counts.critical * 10 + a.counts.high * 4 + a.counts.medium * 2 + a.counts.low;
+      const riskB =
+        b.counts.critical * 10 + b.counts.high * 4 + b.counts.medium * 2 + b.counts.low;
+      return riskB - riskA || a.name.localeCompare(b.name);
+    });
+    return matched;
+  }, [serversQuery.data, search, sortBy]);
+
+  return (
+    <div className="space-y-5">
+      <div>
+        <h1 className="text-xl font-semibold tracking-tight text-zinc-100">
+          VPS Servers
+        </h1>
+        <p className="mt-0.5 text-xs text-zinc-400">
+          Manage agentless SSH hosts, discover OS/Docker/Node.js targets, and trigger on-demand or scheduled Trivy scans.
+        </p>
+      </div>
+
+      {/* Standardized h-9 Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="relative w-64">
+            <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-zinc-500" />
+            <Input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search servers or IPs..."
+              className="h-9 pl-9 text-xs"
+            />
+          </div>
+
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                variant="outline"
+                className="group h-9 gap-2 text-xs font-normal"
+              >
+                <ArrowUpDown className="h-3.5 w-3.5 text-zinc-400" />
+                <span>Sort: {SORT_LABELS[sortBy]}</span>
+                <ChevronDown className="h-3.5 w-3.5 text-zinc-400 transition-transform duration-200 group-data-[state=open]:rotate-180 group-data-[state=open]:text-[#05d7a0]" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start">
+              <DropdownMenuLabel>Sort Servers By</DropdownMenuLabel>
+              <DropdownMenuRadioGroup
+                value={sortBy}
+                onValueChange={(v) => setSortBy(v as SortOption)}
+              >
+                <DropdownMenuRadioItem value="risk">
+                  Highest Risk
+                </DropdownMenuRadioItem>
+                <DropdownMenuRadioItem value="name">
+                  Name (A-Z)
+                </DropdownMenuRadioItem>
+                <DropdownMenuRadioItem value="lastScanned">
+                  Last Scanned
+                </DropdownMenuRadioItem>
+              </DropdownMenuRadioGroup>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+      </div>
+
+      {/* Server Cards */}
+      {serversQuery.isLoading ? (
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          {[1, 2].map((n) => (
+            <div
+              key={n}
+              className="h-44 animate-pulse rounded-lg border border-[#222226] bg-[#111113]"
+            />
+          ))}
+        </div>
+      ) : filteredServers.length === 0 ? (
+        <Card>
+          <CardContent className="flex flex-col items-center justify-center py-14 text-center">
+            <Server className="h-9 w-9 text-zinc-600" />
+            <p className="mt-3 text-sm font-medium text-zinc-200">
+              No servers found
+            </p>
+            <p className="mt-1 text-xs text-zinc-500">
+              Add your first Linux VPS over SSH to discover targets and track CVEs.
+            </p>
+            <Button
+              variant="secondary"
+              className="mt-4 h-9"
+              onClick={() => {
+                setEditingServer(null);
+                setModalOpen(true);
+              }}
+            >
+              <Plus className="h-4 w-4" />
+              Add Server
+            </Button>
+          </CardContent>
+        </Card>
+      ) : (
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          {filteredServers.map((server) => (
+            <Card key={server.id} className="overflow-hidden">
+              <CardContent className="p-4 space-y-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="truncate text-sm font-semibold text-zinc-100">
+                        {server.name}
+                      </h2>
+                      <ConnectionStatusBadge status={server.connectionStatus} />
+                      {server.scheduleEnabled && server.scheduleCron && (
+                        <span className="inline-flex items-center gap-1 rounded border border-[#222226] bg-[#09090b] px-1.5 py-0.5 font-mono text-[10px] text-zinc-400">
+                          <Clock className="h-3 w-3 text-[#05d7a0]" />
+                          {server.scheduleCron}
+                        </span>
+                      )}
+                    </div>
+                    <p className="font-mono text-xs text-zinc-400">
+                      {server.username}@{server.host}:{server.port}
+                      {server.osName ? ` · ${server.osName}` : ''}
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-1">
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      title="Edit server"
+                      onClick={() => {
+                        setEditingServer(server);
+                        setModalOpen(true);
+                      }}
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      title="Delete server"
+                      onClick={() => {
+                        if (
+                          window.confirm(
+                            `Delete server "${server.name}" and all its targets and findings?`,
+                          )
+                        ) {
+                          deleteMutation.mutate(server.id);
+                        }
+                      }}
+                    >
+                      <Trash2 className="h-3.5 w-3.5 text-zinc-400 hover:text-red-400" />
+                    </Button>
+                  </div>
+                </div>
+
+                {/* Stats Row */}
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#222226] bg-[#09090b] px-3 py-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {server.counts.total === 0 ? (
+                      <SeverityBadge severity="CLEAN" />
+                    ) : (
+                      <>
+                        {server.counts.critical > 0 && (
+                          <SeverityBadge
+                            severity="CRITICAL"
+                            count={server.counts.critical}
+                          />
+                        )}
+                        {server.counts.high > 0 && (
+                          <SeverityBadge
+                            severity="HIGH"
+                            count={server.counts.high}
+                          />
+                        )}
+                        {server.counts.medium > 0 && (
+                          <SeverityBadge
+                            severity="MEDIUM"
+                            count={server.counts.medium}
+                          />
+                        )}
+                        {server.counts.low > 0 && (
+                          <SeverityBadge
+                            severity="LOW"
+                            count={server.counts.low}
+                          />
+                        )}
+                      </>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-3 text-[11px] text-zinc-400">
+                    <button
+                      type="button"
+                      onClick={() => navigate(`/targets?serverId=${server.id}`)}
+                      className="hover:text-[#05d7a0] hover:underline"
+                    >
+                      {server.pinnedTargetCount}/{server.targetCount} targets pinned
+                    </button>
+                    <span>Scanned {formatRelativeTime(server.lastScannedAt)}</span>
+                  </div>
+                </div>
+
+                {server.lastError && (
+                  <div className="rounded border border-red-500/30 bg-red-500/10 px-3 py-1.5 text-[11px] text-red-300">
+                    {server.lastError}
+                  </div>
+                )}
+
+                {/* Action Bar */}
+                <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={Boolean(busyMap[`test-${server.id}`])}
+                    onClick={() => handleTestConnection(server)}
+                  >
+                    {busyMap[`test-${server.id}`] ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <PlugZap className="h-3.5 w-3.5" />
+                    )}
+                    Test SSH
+                  </Button>
+
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={Boolean(busyMap[`discover-${server.id}`])}
+                    onClick={() => handleDiscover(server)}
+                  >
+                    {busyMap[`discover-${server.id}`] ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Compass className="h-3.5 w-3.5 text-[#05d7a0]" />
+                    )}
+                    Discover Targets
+                  </Button>
+
+                  <Button
+                    size="sm"
+                    disabled={Boolean(busyMap[`scan-${server.id}`])}
+                    onClick={() => handleScanNow(server)}
+                    className="ml-auto"
+                  >
+                    {busyMap[`scan-${server.id}`] ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Radar className="h-3.5 w-3.5" />
+                    )}
+                    Scan Server
+                  </Button>
+                </div>
+              </CardContent>
+            </Card>
+          ))}
+        </div>
+      )}
+
+      <ServerModal
+        open={modalOpen}
+        onOpenChange={setModalOpen}
+        editingServer={editingServer}
+      />
+    </div>
+  );
+}

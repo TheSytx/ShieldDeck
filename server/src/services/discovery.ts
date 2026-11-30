@@ -1,0 +1,295 @@
+import path from 'node:path';
+import { and, eq } from 'drizzle-orm';
+import type {
+  DiscoveryResult,
+  TargetDto,
+  TargetLayer,
+  TargetMetadata,
+} from '@shielddeck/shared';
+import { db } from '../db/index.js';
+import { servers, targets } from '../db/schema.js';
+import {
+  buildSshConfigFromEncrypted,
+  execCommand,
+  parseOsRelease,
+  withSshClient,
+} from './ssh-client.js';
+
+interface DiscoveredItem {
+  type: TargetLayer;
+  name: string;
+  identifier: string;
+  metadata: TargetMetadata;
+}
+
+const EXCLUDED_DIR_NAMES = [
+  'node_modules',
+  '.git',
+  '.cache',
+  '.npm',
+  '.nvm',
+  'dist',
+  '.output',
+  '.next',
+  '.nuxt',
+];
+
+const LOCKFILE_PRIORITY: Record<string, number> = {
+  'pnpm-lock.yaml': 3,
+  'yarn.lock': 2,
+  'package-lock.json': 1,
+};
+
+function sanitizeScanRoots(raw: string): string[] {
+  return raw
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.startsWith('/') && !entry.includes('\n') && !entry.includes("'"));
+}
+
+function buildNodeFindCommand(roots: string[]): string {
+  const existingRoots = roots
+    .map((r) => `'${r}'`)
+    .join(' ');
+
+  const pruneNames = EXCLUDED_DIR_NAMES.map((name) => `-name '${name}'`).join(' -o ');
+
+  return [
+    `for root in ${existingRoots}; do`,
+    `  if [ -d "$root" ]; then`,
+    `    find "$root" -maxdepth 4 \\( -path '/var/lib/docker' -o -path '/var/lib/docker/*' -o -type d \\( ${pruneNames} \\) \\) -prune -o -type f \\( -name 'package-lock.json' -o -name 'pnpm-lock.yaml' -o -name 'yarn.lock' \\) -print 2>/dev/null;`,
+    `  fi`,
+    `done`,
+  ].join(' ');
+}
+
+export async function discoverServerTargets(
+  serverId: number,
+  getTargetsForServer: (serverId: number) => TargetDto[],
+): Promise<DiscoveryResult> {
+  const server = db
+    .select()
+    .from(servers)
+    .where(eq(servers.id, serverId))
+    .get();
+
+  if (!server) {
+    throw new Error('Server not found');
+  }
+
+  const sshConfig = buildSshConfigFromEncrypted(server);
+  const discovered: DiscoveredItem[] = [];
+  let dockerWarning: string | null = null;
+  let osFound = 0;
+  let dockerFound = 0;
+  let nodejsFound = 0;
+  let detectedOsName = server.osName;
+  let detectedOsId = server.osId;
+  let detectedOsVersion = server.osVersion;
+  let detectedDockerAvailable = false;
+
+  await withSshClient(sshConfig, async (client) => {
+    // 1. OS Packages discovery
+    const osReleaseRes = await execCommand(
+      client,
+      'cat /etc/os-release 2>/dev/null || true',
+    );
+    const parsedOs = parseOsRelease(osReleaseRes.stdout);
+    detectedOsName = parsedOs.osName ?? detectedOsName;
+    detectedOsId = parsedOs.osId ?? detectedOsId;
+    detectedOsVersion = parsedOs.osVersion ?? detectedOsVersion;
+
+    const pkgDbCheck = await execCommand(
+      client,
+      `if [ -f /var/lib/dpkg/status ]; then echo "dpkg:/var/lib/dpkg/status"; elif [ -f /lib/apk/db/installed ]; then echo "apk:/lib/apk/db/installed"; fi`,
+    );
+
+    const pkgDb = pkgDbCheck.stdout.trim();
+    if (pkgDb.startsWith('dpkg:') || pkgDb.startsWith('apk:')) {
+      const packageManager = pkgDb.startsWith('dpkg:') ? 'dpkg' : 'apk';
+      discovered.push({
+        type: 'os',
+        name: `${detectedOsName ?? 'Linux'} OS Packages`,
+        identifier: pkgDb,
+        metadata: {
+          osId: detectedOsId ?? undefined,
+          osName: detectedOsName ?? undefined,
+          osVersion: detectedOsVersion ?? undefined,
+          packageManager,
+        },
+      });
+      osFound = 1;
+    }
+
+    // 2. Running Docker containers discovery (graceful fallback if unavailable)
+    const dockerRes = await execCommand(
+      client,
+      `command -v docker >/dev/null 2>&1 && docker ps --format '{{.Names}}\t{{.Image}}\t{{.ID}}' 2>&1 || echo "__NO_DOCKER__"`,
+      15000,
+    );
+
+    const dockerOutput = dockerRes.stdout.trim();
+    if (dockerOutput === '__NO_DOCKER__') {
+      detectedDockerAvailable = false;
+      dockerWarning = 'Docker is not installed on this host; container discovery skipped.';
+    } else if (
+      dockerRes.code !== 0 ||
+      dockerOutput.toLowerCase().includes('permission denied') ||
+      dockerOutput.toLowerCase().includes('cannot connect to the docker daemon')
+    ) {
+      detectedDockerAvailable = false;
+      dockerWarning =
+        'Docker daemon could not be queried (permission denied or daemon stopped); container discovery skipped.';
+    } else {
+      detectedDockerAvailable = true;
+      const seenImages = new Map<
+        string,
+        { containerNames: string[]; containerId: string }
+      >();
+
+      for (const line of dockerOutput.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        const [containerName, image, containerId] = trimmed.split('\t');
+        if (!image) continue;
+
+        const existing = seenImages.get(image);
+        if (existing) {
+          if (containerName && !existing.containerNames.includes(containerName)) {
+            existing.containerNames.push(containerName);
+          }
+        } else {
+          seenImages.set(image, {
+            containerNames: containerName ? [containerName] : [],
+            containerId: containerId ?? '',
+          });
+        }
+      }
+
+      for (const [image, info] of seenImages.entries()) {
+        const label =
+          info.containerNames.length > 0
+            ? `${info.containerNames.join(', ')} (${image})`
+            : image;
+        discovered.push({
+          type: 'docker',
+          name: label,
+          identifier: image,
+          metadata: {
+            containerName: info.containerNames.join(', '),
+            containerId: info.containerId,
+            image,
+          },
+        });
+        dockerFound += 1;
+      }
+    }
+
+    // 3. Node.js lockfile discovery within configured scan roots
+    const roots = sanitizeScanRoots(
+      server.scanRoots || '/srv,/opt,/home,/var/www',
+    );
+    if (roots.length > 0) {
+      const findRes = await execCommand(
+        client,
+        buildNodeFindCommand(roots),
+        30000,
+      );
+
+      const byDir = new Map<string, string>();
+      for (const rawPath of findRes.stdout.split(/\r?\n/)) {
+        const filePath = rawPath.trim();
+        if (!filePath || filePath.startsWith('/var/lib/docker')) continue;
+        const dir = path.posix.dirname(filePath);
+        const filename = path.posix.basename(filePath);
+        const priority = LOCKFILE_PRIORITY[filename] ?? 0;
+        if (priority === 0) continue;
+
+        const current = byDir.get(dir);
+        if (!current || priority > (LOCKFILE_PRIORITY[current] ?? 0)) {
+          byDir.set(dir, filename);
+        }
+      }
+
+      for (const [dir, lockfile] of byDir.entries()) {
+        const projectName = path.posix.basename(dir) || dir;
+        discovered.push({
+          type: 'nodejs',
+          name: `${projectName} (${dir})`,
+          identifier: dir,
+          metadata: {
+            lockfile,
+            projectName,
+          },
+        });
+        nodejsFound += 1;
+      }
+    }
+  });
+
+  const now = new Date().toISOString();
+
+  // Upsert discovered targets without overwriting existing user pin choices
+  for (const item of discovered) {
+    const existing = db
+      .select()
+      .from(targets)
+      .where(
+        and(
+          eq(targets.serverId, serverId),
+          eq(targets.type, item.type),
+          eq(targets.identifier, item.identifier),
+        ),
+      )
+      .get();
+
+    if (existing) {
+      db.update(targets)
+        .set({
+          name: item.name,
+          metadataJson: JSON.stringify(item.metadata),
+          updatedAt: now,
+        })
+        .where(eq(targets.id, existing.id))
+        .run();
+    } else {
+      db.insert(targets)
+        .values({
+          serverId,
+          type: item.type,
+          name: item.name,
+          identifier: item.identifier,
+          metadataJson: JSON.stringify(item.metadata),
+          pinned: true,
+          manual: false,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .run();
+    }
+  }
+
+  db.update(servers)
+    .set({
+      osName: detectedOsName,
+      osId: detectedOsId,
+      osVersion: detectedOsVersion,
+      dockerAvailable: detectedDockerAvailable,
+      connectionStatus: 'online',
+      lastError: null,
+      lastDiscoveredAt: now,
+      updatedAt: now,
+    })
+    .where(eq(servers.id, serverId))
+    .run();
+
+  return {
+    serverId,
+    discoveredAt: now,
+    osFound,
+    dockerFound,
+    nodejsFound,
+    dockerWarning,
+    targets: getTargetsForServer(serverId),
+  };
+}

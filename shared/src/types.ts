@@ -1,0 +1,330 @@
+import type {
+  IgnoreStatus,
+  NotificationChannelType,
+  ScanStatus,
+  ScanTrigger,
+  ServerConnectionStatus,
+  SeverityLevel,
+  SshAuthType,
+  TargetLayer,
+  TargetScanStatus,
+} from './severity.js';
+
+export interface AuthStatusResponse {
+  needsSetup: boolean;
+  authenticated: boolean;
+  user: {
+    id: number;
+    username: string;
+  } | null;
+}
+
+export interface SeverityCounts {
+  critical: number;
+  high: number;
+  medium: number;
+  low: number;
+  unknown: number;
+  fixable: number;
+  total: number;
+}
+
+export interface ServerDto {
+  id: number;
+  name: string;
+  host: string;
+  port: number;
+  username: string;
+  authType: SshAuthType;
+  hasPassphrase: boolean;
+  scanRoots: string;
+  osName: string | null;
+  osId: string | null;
+  osVersion: string | null;
+  dockerAvailable: boolean;
+  scheduleEnabled: boolean;
+  scheduleCron: string | null;
+  connectionStatus: ServerConnectionStatus;
+  lastError: string | null;
+  lastTestedAt: string | null;
+  lastDiscoveredAt: string | null;
+  lastScannedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  targetCount: number;
+  pinnedTargetCount: number;
+  counts: SeverityCounts;
+}
+
+export interface SshTestResult {
+  ok: boolean;
+  latencyMs: number;
+  osName: string | null;
+  osId: string | null;
+  osVersion: string | null;
+  kernel: string | null;
+  dockerAvailable: boolean;
+  dockerVersion: string | null;
+  message: string;
+}
+
+export interface TargetMetadata {
+  containerName?: string;
+  containerId?: string;
+  image?: string;
+  lockfile?: string;
+  projectName?: string;
+  osId?: string;
+  osName?: string;
+  osVersion?: string;
+  packageManager?: 'dpkg' | 'apk';
+}
+
+export interface TargetDto {
+  id: number;
+  serverId: number;
+  serverName: string;
+  serverOsId: string | null;
+  type: TargetLayer;
+  name: string;
+  identifier: string;
+  metadata: TargetMetadata;
+  pinned: boolean;
+  manual: boolean;
+  lastScanStatus: TargetScanStatus | null;
+  lastScanError: string | null;
+  lastScannedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  counts: SeverityCounts;
+}
+
+export interface DiscoveryResult {
+  serverId: number;
+  discoveredAt: string;
+  osFound: number;
+  dockerFound: number;
+  nodejsFound: number;
+  dockerWarning: string | null;
+  targets: TargetDto[];
+}
+
+export interface ScanDto {
+  id: number;
+  serverId: number;
+  serverName: string;
+  targetId: number | null;
+  targetName: string | null;
+  batchId: string | null;
+  trigger: ScanTrigger;
+  status: ScanStatus;
+  progress: number;
+  currentStep: string | null;
+  targetsTotal: number;
+  targetsCompleted: number;
+  criticalCount: number;
+  highCount: number;
+  mediumCount: number;
+  lowCount: number;
+  fixableCount: number;
+  newCount: number;
+  fixedCount: number;
+  durationMs: number | null;
+  errorMessage: string | null;
+  startedAt: string | null;
+  finishedAt: string | null;
+  createdAt: string;
+}
+
+export interface ScanDetailDto extends ScanDto {
+  logsText: string;
+}
+
+export interface QueueStatusDto {
+  activeScanId: number | null;
+  activeServerName: string | null;
+  queuedCount: number;
+  queuedScanIds: number[];
+}
+
+export interface VulnerabilityIgnoreDto {
+  id: number;
+  cveId: string;
+  pkgName: string | null;
+  serverId: number | null;
+  targetId: number | null;
+  status: IgnoreStatus;
+  reason: string;
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface VulnerabilityDto {
+  id: number;
+  fingerprint: string;
+  serverId: number;
+  serverName: string;
+  serverOsId: string | null;
+  targetId: number;
+  targetName: string;
+  targetIdentifier: string;
+  targetMetadata: TargetMetadata;
+  lastScanId: number | null;
+  layer: TargetLayer;
+  cveId: string;
+  pkgName: string;
+  pkgPath: string | null;
+  installedVersion: string;
+  fixedVersion: string | null;
+  isFixable: boolean;
+  severity: SeverityLevel;
+  cvssScore: number | null;
+  cvssVector: string | null;
+  title: string | null;
+  description: string | null;
+  primaryUrl: string | null;
+  references: string[];
+  publishedDate: string | null;
+  status: 'open' | 'fixed';
+  firstSeenAt: string;
+  lastSeenAt: string;
+  fixedAt: string | null;
+  ignore: VulnerabilityIgnoreDto | null;
+}
+
+export interface VulnerabilityListResponse {
+  items: VulnerabilityDto[];
+  total: number;
+  page: number;
+  pageSize: number;
+  summary: SeverityCounts;
+  completedScans: number;
+}
+
+export interface DashboardResponse {
+  summary: {
+    serversTotal: number;
+    serversOnline: number;
+    pinnedTargets: number;
+    pinnedByLayer: {
+      os: number;
+      docker: number;
+      nodejs: number;
+    };
+    scansTotal: number;
+    counts: SeverityCounts;
+    ignoredCount: number;
+  };
+  queue: QueueStatusDto;
+  recentScans: ScanDto[];
+  topCritical: VulnerabilityDto[];
+  serverHealth: Array<{
+    id: number;
+    name: string;
+    host: string;
+    osName: string | null;
+    connectionStatus: ServerConnectionStatus;
+    lastScannedAt: string | null;
+    pinnedTargets: number;
+    counts: SeverityCounts;
+  }>;
+}
+
+export interface AnalyticsResponse {
+  rangeDays: number;
+  completedScans: number;
+  severityBreakdown: SeverityCounts;
+  layerBreakdown: Array<{
+    layer: TargetLayer;
+    critical: number;
+    high: number;
+    medium: number;
+    low: number;
+    total: number;
+  }>;
+  trend: Array<{
+    date: string;
+    critical: number;
+    high: number;
+    medium: number;
+    low: number;
+    fixable: number;
+    total: number;
+  }>;
+  riskiestServers: Array<{
+    serverId: number;
+    serverName: string;
+    host: string;
+    osName: string | null;
+    critical: number;
+    high: number;
+    medium: number;
+    low: number;
+    fixable: number;
+    total: number;
+    riskScore: number;
+  }>;
+  topVulnerableTargets: Array<{
+    targetId: number;
+    targetName: string;
+    serverName: string;
+    layer: TargetLayer;
+    critical: number;
+    high: number;
+    medium: number;
+    low: number;
+    fixable: number;
+    total: number;
+  }>;
+}
+
+export interface NotificationChannelDto {
+  id: number;
+  name: string;
+  type: NotificationChannelType;
+  enabled: boolean;
+  minSeverity: 'CRITICAL' | 'HIGH';
+  fixableOnly: boolean;
+  newOnly: boolean;
+  maskedTarget: string;
+  lastSentAt: string | null;
+  lastError: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SettingsDto {
+  globalScheduleEnabled: boolean;
+  globalScheduleCron: string;
+  trivyDbUpdatedAt: string | null;
+  trivyVersion: string | null;
+  trivyCacheDir: string;
+  retentionDays: number;
+}
+
+export interface VersionInfoDto {
+  currentVersion: string;
+  latestVersion: string | null;
+  updateAvailable: boolean;
+  releaseUrl: string | null;
+  publishedAt: string | null;
+  checkedAt: string | null;
+  disabled: boolean;
+}
+
+export type SseEventType =
+  | 'connected'
+  | 'queue:updated'
+  | 'scan:updated'
+  | 'scan:log'
+  | 'scan:completed';
+
+export interface SseScanLogEvent {
+  scanId: number;
+  line: string;
+  timestamp: string;
+}
+
+export interface SseScanUpdateEvent {
+  scan: ScanDto;
+}
