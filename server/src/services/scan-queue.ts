@@ -20,12 +20,14 @@ import {
   vulnerabilities,
 } from '../db/schema.js';
 import { sseHub } from '../lib/sse.js';
+import { discoverServerTargets } from './discovery.js';
 import { dispatchScanAlerts, type AlertVulnerability } from './notifier.js';
 import {
   addToCounts,
   emptySeverityCounts,
   getScanDtoById,
   listAllIgnoreRules,
+  listTargetsWithStats,
   matchIgnoreRule,
   parseTargetMetadata,
 } from './queries.js';
@@ -255,7 +257,7 @@ class ScanQueueManager {
       }
     };
 
-    const selectedTargets = scanRow.targetId
+    let selectedTargets = scanRow.targetId
       ? db
           .select()
           .from(targets)
@@ -280,6 +282,49 @@ class ScanQueueManager {
     });
 
     appendLog(`Starting security scan #${scanId} for server "${server.name}" (${server.host}:${server.port})`);
+
+    // Auto-discover targets on first scan when no targets exist yet for this server
+    if (selectedTargets.length === 0 && !scanRow.targetId) {
+      const existingAny = db
+        .select({ id: targets.id })
+        .from(targets)
+        .where(eq(targets.serverId, server.id))
+        .limit(1)
+        .get();
+
+      if (!existingAny) {
+        updateProgress(5, 'Auto-discovering targets over SSH');
+        appendLog('No targets discovered yet for this server. Running automatic discovery over SSH...');
+        try {
+          const discovery = await discoverServerTargets(
+            server.id,
+            listTargetsWithStats,
+          );
+          appendLog(
+            `[discover] Found ${discovery.osFound} OS, ${discovery.dockerFound} Docker, ${discovery.nodejsFound} Node.js target(s).`,
+          );
+          if (discovery.dockerWarning) {
+            appendLog(`[warn] ${discovery.dockerWarning}`);
+          }
+          selectedTargets = db
+            .select()
+            .from(targets)
+            .where(
+              and(eq(targets.serverId, server.id), eq(targets.pinned, true)),
+            )
+            .all();
+          updateProgress(8, 'Targets discovered', {
+            targetsTotal: selectedTargets.length,
+          });
+        } catch (discErr) {
+          const msg =
+            discErr instanceof Error
+              ? discErr.message
+              : 'Automatic target discovery failed';
+          appendLog(`[error] Automatic target discovery failed: ${msg}`);
+        }
+      }
+    }
 
     if (selectedTargets.length === 0) {
       appendLog('No pinned targets found for this server. Run "Discover Targets" first or pin at least one target.');

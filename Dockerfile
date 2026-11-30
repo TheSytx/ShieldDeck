@@ -1,5 +1,5 @@
-# Stage 1: Build shared, server, and client workspaces
-FROM node:22-alpine AS builder
+# Stage 1: Build shared, server, and client bundles on native build host CPU
+FROM --platform=$BUILDPLATFORM node:22-alpine AS builder
 
 WORKDIR /app
 
