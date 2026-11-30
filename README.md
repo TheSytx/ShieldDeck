@@ -41,9 +41,9 @@ Spin up in 30 seconds with a single Docker container — scan **Linux OS package
 | :---: | :---: |
 | ![ShieldDeck Vulnerabilities](docs/screenshots/vulnerabilities.png) | ![ShieldDeck Vulnerability Details Drawer](docs/screenshots/vulnerabilities-details.png) |
 
-| Auto-Discovered Targets & Pinning | Sequential Trivy Scan Queue |
+| Auto-Discovered Targets & Pinning | Live SSE Scanner Console |
 | :---: | :---: |
-| ![ShieldDeck Targets](docs/screenshots/targets.png) | ![ShieldDeck Scans Queue](docs/screenshots/scans.png) |
+| ![ShieldDeck Targets](docs/screenshots/targets.png) | ![ShieldDeck Live Scanner Console](docs/screenshots/scan-detail.png) |
 
 <p align="center">
   <img src="docs/screenshots/analytics.png" alt="ShieldDeck Local SQLite Security Analytics" width="100%" />
