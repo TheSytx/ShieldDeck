@@ -99,11 +99,25 @@ export function AnalyticsPage() {
                   className="bg-[#71717a]"
                   title={`Low: ${breakdown?.low ?? 0}`}
                 />
+                {(breakdown?.unknown ?? 0) > 0 && (
+                  <div
+                    style={{ width: `${pct(breakdown?.unknown ?? 0)}%` }}
+                    className="bg-zinc-600"
+                    title={`Unknown: ${breakdown?.unknown ?? 0}`}
+                  />
+                )}
               </>
             )}
           </div>
 
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          <div
+            className={cn(
+              'grid grid-cols-2 gap-3',
+              (breakdown?.unknown ?? 0) > 0
+                ? 'sm:grid-cols-5'
+                : 'sm:grid-cols-4',
+            )}
+          >
             {[
               {
                 label: 'Critical',
@@ -129,6 +143,16 @@ export function AnalyticsPage() {
                 dot: 'bg-[#71717a]',
                 text: 'text-zinc-400',
               },
+              ...((breakdown?.unknown ?? 0) > 0
+                ? [
+                    {
+                      label: 'Unknown',
+                      value: breakdown?.unknown ?? 0,
+                      dot: 'bg-zinc-600',
+                      text: 'text-zinc-500',
+                    },
+                  ]
+                : []),
             ].map((item) => (
               <div
                 key={item.label}
@@ -150,10 +174,32 @@ export function AnalyticsPage() {
       {/* Trend Chart + Layer Breakdown */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
         <Card className="lg:col-span-2">
-          <CardHeader>
+          <CardHeader className="flex-wrap">
             <div className="flex items-center gap-2">
               <BarChart3 className="h-4 w-4 text-[#05d7a0]" />
               <CardTitle>Vulnerability Trend ({days} Days)</CardTitle>
+            </div>
+            <div className="flex flex-wrap items-center gap-3 text-[11px] text-zinc-400">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2 w-2 rounded-full bg-[#ef4444]" />
+                Critical
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2 w-2 rounded-full bg-[#f97316]" />
+                High
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2 w-2 rounded-full bg-[#f59e0b]" />
+                Medium
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2 w-2 rounded-full bg-[#71717a]" />
+                Low
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="inline-block w-3 border-t-2 border-dashed border-[#10b981]" />
+                Fixable
+              </span>
             </div>
           </CardHeader>
           <CardContent>
@@ -212,7 +258,15 @@ export function AnalyticsPage() {
                       name="Medium"
                       stroke="#f59e0b"
                       strokeWidth={1.75}
-                      dot={false}
+                      dot={{ r: 2.5 }}
+                    />
+                    <Line
+                      type="monotone"
+                      dataKey="low"
+                      name="Low"
+                      stroke="#71717a"
+                      strokeWidth={1.5}
+                      dot={{ r: 2.5 }}
                     />
                     <Line
                       type="monotone"
@@ -221,7 +275,7 @@ export function AnalyticsPage() {
                       stroke="#10b981"
                       strokeWidth={1.75}
                       strokeDasharray="4 4"
-                      dot={false}
+                      dot={{ r: 2.5 }}
                     />
                   </LineChart>
                 </ResponsiveContainer>
@@ -247,11 +301,14 @@ export function AnalyticsPage() {
                     {item.total}
                   </span>
                 </div>
-                <div className="flex items-center justify-between font-mono text-[11px] text-zinc-400">
+                <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-zinc-400">
                   <span className="text-red-400">{item.critical} Crit</span>
                   <span className="text-orange-400">{item.high} High</span>
                   <span className="text-amber-400">{item.medium} Med</span>
                   <span>{item.low} Low</span>
+                  {item.unknown > 0 && (
+                    <span className="text-zinc-500">{item.unknown} Unk</span>
+                  )}
                 </div>
               </div>
             ))}

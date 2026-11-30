@@ -101,12 +101,20 @@ export async function discoverServerTargets(
 
     const pkgDbCheck = await execCommand(
       client,
-      `if [ -f /var/lib/dpkg/status ]; then echo "dpkg:/var/lib/dpkg/status"; elif [ -f /lib/apk/db/installed ]; then echo "apk:/lib/apk/db/installed"; fi`,
+      `if [ -f /var/lib/dpkg/status ]; then echo "dpkg:/var/lib/dpkg/status"; elif [ -f /lib/apk/db/installed ]; then echo "apk:/lib/apk/db/installed"; elif [ -f /var/lib/rpm/rpmdb.sqlite ]; then echo "rpm:/var/lib/rpm/rpmdb.sqlite"; elif [ -f /var/lib/rpm/Packages ]; then echo "rpm:/var/lib/rpm/Packages"; elif [ -f /var/lib/rpm/Packages.db ]; then echo "rpm:/var/lib/rpm/Packages.db"; fi`,
     );
 
     const pkgDb = pkgDbCheck.stdout.trim();
-    if (pkgDb.startsWith('dpkg:') || pkgDb.startsWith('apk:')) {
-      const packageManager = pkgDb.startsWith('dpkg:') ? 'dpkg' : 'apk';
+    if (
+      pkgDb.startsWith('dpkg:') ||
+      pkgDb.startsWith('apk:') ||
+      pkgDb.startsWith('rpm:')
+    ) {
+      const packageManager = pkgDb.startsWith('dpkg:')
+        ? 'dpkg'
+        : pkgDb.startsWith('apk:')
+          ? 'apk'
+          : 'rpm';
       discovered.push({
         type: 'os',
         name: `${detectedOsName ?? 'Linux'} OS Packages`,

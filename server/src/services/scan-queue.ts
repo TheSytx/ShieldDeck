@@ -11,7 +11,7 @@ import type {
   TargetLayer,
 } from '@shielddeck/shared';
 import { env } from '../config/env.js';
-import { db } from '../db/index.js';
+import { db, sqlite } from '../db/index.js';
 import {
   scanSnapshots,
   scans,
@@ -33,6 +33,7 @@ import {
 } from './queries.js';
 import {
   buildSshConfigFromEncrypted,
+  downloadRemoteDirectoryFiles,
   downloadRemoteFile,
   withSshClient,
 } from './ssh-client.js';
@@ -383,11 +384,36 @@ class ScanQueueManager {
           for (const target of osTargets) {
             const osDir = path.join(tempDir, `os-${target.id}`);
             fs.mkdirSync(osDir, { recursive: true });
+
+            // Pull OS identity files expected by Trivy's rootfs analyzers
             const hasOsRelease = await downloadRemoteFile(
               client,
               '/etc/os-release',
               path.join(osDir, 'etc', 'os-release'),
             );
+            if (hasOsRelease) {
+              const usrLibDir = path.join(osDir, 'usr', 'lib');
+              fs.mkdirSync(usrLibDir, { recursive: true });
+              fs.copyFileSync(
+                path.join(osDir, 'etc', 'os-release'),
+                path.join(usrLibDir, 'os-release'),
+              );
+            }
+
+            const optionalOsFiles = [
+              ['/etc/lsb-release', path.join(osDir, 'etc', 'lsb-release')],
+              ['/etc/debian_version', path.join(osDir, 'etc', 'debian_version')],
+              ['/etc/alpine-release', path.join(osDir, 'etc', 'alpine-release')],
+              ['/etc/redhat-release', path.join(osDir, 'etc', 'redhat-release')],
+            ] as const;
+
+            const stagedIdentityFiles: string[] = [];
+            if (hasOsRelease) stagedIdentityFiles.push('etc/os-release');
+            for (const [remotePath, localPath] of optionalOsFiles) {
+              if (await downloadRemoteFile(client, remotePath, localPath)) {
+                stagedIdentityFiles.push(remotePath.slice(1));
+              }
+            }
 
             let hasPkgDb = false;
             if (target.identifier.startsWith('apk:')) {
@@ -396,19 +422,40 @@ class ScanQueueManager {
                 '/lib/apk/db/installed',
                 path.join(osDir, 'lib', 'apk', 'db', 'installed'),
               );
+            } else if (target.identifier.startsWith('rpm:')) {
+              const remoteRpmPath = target.identifier.slice(4) || '/var/lib/rpm/rpmdb.sqlite';
+              const rpmBase = path.posix.basename(remoteRpmPath);
+              hasPkgDb = await downloadRemoteFile(
+                client,
+                remoteRpmPath,
+                path.join(osDir, 'var', 'lib', 'rpm', rpmBase),
+              );
             } else {
               hasPkgDb = await downloadRemoteFile(
                 client,
                 '/var/lib/dpkg/status',
                 path.join(osDir, 'var', 'lib', 'dpkg', 'status'),
               );
+              const statusDCount = await downloadRemoteDirectoryFiles(
+                client,
+                '/var/lib/dpkg/status.d',
+                path.join(osDir, 'var', 'lib', 'dpkg', 'status.d'),
+              );
+              if (statusDCount > 0) {
+                hasPkgDb = true;
+                stagedIdentityFiles.push(`var/lib/dpkg/status.d (${statusDCount})`);
+              }
             }
 
-            if (hasOsRelease && hasPkgDb) {
+            if ((hasOsRelease || stagedIdentityFiles.length > 0) && hasPkgDb) {
               stagedOsPaths.set(target.id, osDir);
-              appendLog(`[ssh] Staged OS metadata for "${target.name}"`);
+              appendLog(
+                `[ssh] Staged OS metadata for "${target.name}" (${stagedIdentityFiles.join(', ')})`,
+              );
             } else {
-              appendLog(`[warn] Could not fetch required OS package database for "${target.name}"`);
+              appendLog(
+                `[warn] Could not fetch required OS identity or package database for "${target.name}"`,
+              );
             }
           }
 
@@ -739,82 +786,86 @@ class ScanQueueManager {
     const existingByFp = new Map(existingRows.map((row) => [row.fingerprint, row]));
     const seenFingerprints = new Set<string>();
     const newFindings: TrivyParsedFinding[] = [];
+    let fixedCount = 0;
 
-    for (const finding of findings) {
-      const fp = buildFingerprint(serverId, targetId, finding);
-      if (seenFingerprints.has(fp)) continue;
-      seenFingerprints.add(fp);
+    const applyTransaction = sqlite.transaction(() => {
+      for (const finding of findings) {
+        const fp = buildFingerprint(serverId, targetId, finding);
+        if (seenFingerprints.has(fp)) continue;
+        seenFingerprints.add(fp);
 
-      const existing = existingByFp.get(fp);
-      if (!existing) {
-        db.insert(vulnerabilities)
-          .values({
-            fingerprint: fp,
-            serverId,
-            targetId,
-            lastScanId: scanId,
-            layer,
-            cveId: finding.cveId,
-            pkgName: finding.pkgName,
-            pkgPath: finding.pkgPath,
-            installedVersion: finding.installedVersion,
-            fixedVersion: finding.fixedVersion,
-            isFixable: finding.isFixable,
-            severity: finding.severity,
-            cvssScore: finding.cvssScore,
-            cvssVector: finding.cvssVector,
-            title: finding.title,
-            description: finding.description,
-            primaryUrl: finding.primaryUrl,
-            referencesJson: JSON.stringify(finding.references),
-            publishedDate: finding.publishedDate,
-            status: 'open',
-            firstSeenAt: now,
-            lastSeenAt: now,
-            fixedAt: null,
-          })
-          .run();
-        newFindings.push(finding);
-      } else {
-        const wasFixed = existing.status === 'fixed';
-        db.update(vulnerabilities)
-          .set({
-            lastScanId: scanId,
-            fixedVersion: finding.fixedVersion,
-            isFixable: finding.isFixable,
-            severity: finding.severity,
-            cvssScore: finding.cvssScore,
-            cvssVector: finding.cvssVector,
-            title: finding.title,
-            description: finding.description,
-            primaryUrl: finding.primaryUrl,
-            referencesJson: JSON.stringify(finding.references),
-            publishedDate: finding.publishedDate,
-            status: 'open',
-            lastSeenAt: now,
-            fixedAt: null,
-          })
-          .where(eq(vulnerabilities.id, existing.id))
-          .run();
-        if (wasFixed) {
+        const existing = existingByFp.get(fp);
+        if (!existing) {
+          db.insert(vulnerabilities)
+            .values({
+              fingerprint: fp,
+              serverId,
+              targetId,
+              lastScanId: scanId,
+              layer,
+              cveId: finding.cveId,
+              pkgName: finding.pkgName,
+              pkgPath: finding.pkgPath,
+              installedVersion: finding.installedVersion,
+              fixedVersion: finding.fixedVersion,
+              isFixable: finding.isFixable,
+              severity: finding.severity,
+              cvssScore: finding.cvssScore,
+              cvssVector: finding.cvssVector,
+              title: finding.title,
+              description: finding.description,
+              primaryUrl: finding.primaryUrl,
+              referencesJson: JSON.stringify(finding.references),
+              publishedDate: finding.publishedDate,
+              status: 'open',
+              firstSeenAt: now,
+              lastSeenAt: now,
+              fixedAt: null,
+            })
+            .run();
           newFindings.push(finding);
+        } else {
+          const wasFixed = existing.status === 'fixed';
+          db.update(vulnerabilities)
+            .set({
+              lastScanId: scanId,
+              fixedVersion: finding.fixedVersion,
+              isFixable: finding.isFixable,
+              severity: finding.severity,
+              cvssScore: finding.cvssScore,
+              cvssVector: finding.cvssVector,
+              title: finding.title,
+              description: finding.description,
+              primaryUrl: finding.primaryUrl,
+              referencesJson: JSON.stringify(finding.references),
+              publishedDate: finding.publishedDate,
+              status: 'open',
+              lastSeenAt: now,
+              fixedAt: null,
+            })
+            .where(eq(vulnerabilities.id, existing.id))
+            .run();
+          if (wasFixed) {
+            newFindings.push(finding);
+          }
         }
       }
-    }
 
-    let fixedCount = 0;
-    for (const row of existingRows) {
-      if (row.status === 'open' && !seenFingerprints.has(row.fingerprint)) {
-        db.update(vulnerabilities)
-          .set({
-            status: 'fixed',
-            fixedAt: now,
-          })
-          .where(eq(vulnerabilities.id, row.id))
-          .run();
-        fixedCount += 1;
+      for (const row of existingRows) {
+        if (row.status === 'open' && !seenFingerprints.has(row.fingerprint)) {
+          db.update(vulnerabilities)
+            .set({
+              status: 'fixed',
+              fixedAt: now,
+            })
+            .where(eq(vulnerabilities.id, row.id))
+            .run();
+          fixedCount += 1;
+        }
       }
-    }
+    });
+
+    applyTransaction();
 
     return { newFindings, fixedCount };
   }

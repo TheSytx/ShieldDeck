@@ -200,6 +200,39 @@ export async function downloadRemoteFile(
   }
 }
 
+export async function downloadRemoteDirectoryFiles(
+  client: Ssh2Client,
+  remoteDir: string,
+  localDir: string,
+  maxFiles = 500,
+): Promise<number> {
+  const escaped = remoteDir.replace(/'/g, `'\\''`);
+  const listRes = await execCommand(
+    client,
+    `if [ -d '${escaped}' ]; then find '${escaped}' -maxdepth 1 -type f 2>/dev/null | head -n ${maxFiles}; fi`,
+    15000,
+  );
+  const files = listRes.stdout
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+
+  if (files.length === 0) return 0;
+
+  fs.mkdirSync(localDir, { recursive: true });
+  let downloaded = 0;
+  for (const remoteFile of files) {
+    const base = path.posix.basename(remoteFile);
+    const ok = await downloadRemoteFile(
+      client,
+      remoteFile,
+      path.join(localDir, base),
+    );
+    if (ok) downloaded += 1;
+  }
+  return downloaded;
+}
+
 export function parseOsRelease(raw: string): {
   osName: string | null;
   osId: string | null;

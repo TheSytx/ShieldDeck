@@ -264,7 +264,8 @@ export function DashboardPage() {
                           </span>
                         </>
                       )}{' '}
-                      · {vuln.serverName}
+                      · <span className="text-zinc-300">{vuln.serverName}</span> ·{' '}
+                      <span className="text-zinc-400">{vuln.targetName}</span>
                     </p>
                   </div>
                   {vuln.cvssScore !== null && (

@@ -165,11 +165,18 @@ export function buildAnalyticsData(rangeDays: number): AnalyticsResponse {
   const severityBreakdown = emptySeverityCounts();
   const layerMap = new Map<
     TargetLayer,
-    { critical: number; high: number; medium: number; low: number; total: number }
+    {
+      critical: number;
+      high: number;
+      medium: number;
+      low: number;
+      unknown: number;
+      total: number;
+    }
   >([
-    ['os', { critical: 0, high: 0, medium: 0, low: 0, total: 0 }],
-    ['docker', { critical: 0, high: 0, medium: 0, low: 0, total: 0 }],
-    ['nodejs', { critical: 0, high: 0, medium: 0, low: 0, total: 0 }],
+    ['os', { critical: 0, high: 0, medium: 0, low: 0, unknown: 0, total: 0 }],
+    ['docker', { critical: 0, high: 0, medium: 0, low: 0, unknown: 0, total: 0 }],
+    ['nodejs', { critical: 0, high: 0, medium: 0, low: 0, unknown: 0, total: 0 }],
   ]);
 
   const perServer = new Map<number, ReturnType<typeof emptySeverityCounts>>();
@@ -188,6 +195,7 @@ export function buildAnalyticsData(rangeDays: number): AnalyticsResponse {
       else if (norm === 'HIGH') layerStats.high += 1;
       else if (norm === 'MEDIUM') layerStats.medium += 1;
       else if (norm === 'LOW') layerStats.low += 1;
+      else layerStats.unknown += 1;
       layerStats.total += 1;
     }
 

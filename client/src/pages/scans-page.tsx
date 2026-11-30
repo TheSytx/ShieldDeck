@@ -5,7 +5,6 @@ import {
   Activity,
   ExternalLink,
   Loader2,
-  Radar,
   StopCircle,
   Trash2,
 } from 'lucide-react';
@@ -41,18 +40,6 @@ export function ScansPage() {
         serverFilter !== 'all' ? Number(serverFilter) : undefined,
       ),
     refetchInterval: 8000,
-  });
-
-  const scanAllMutation = useMutation({
-    mutationFn: api.scans.scanAll,
-    onSuccess: (res) => {
-      queryClient.invalidateQueries({ queryKey: ['scans'] });
-      toast({
-        variant: 'success',
-        title: `Queued ${res.queuedCount} scan(s)`,
-        description: 'Executing sequentially (concurrency = 1).',
-      });
-    },
   });
 
   const cancelMutation = useMutation({
@@ -129,18 +116,6 @@ export function ScansPage() {
             </SelectContent>
           </Select>
         </div>
-
-        <Button
-          className="h-9"
-          disabled={
-            scanAllMutation.isPending ||
-            (serversQuery.data?.servers.length ?? 0) === 0
-          }
-          onClick={() => scanAllMutation.mutate()}
-        >
-          <Radar className="h-3.5 w-3.5" />
-          Scan All
-        </Button>
       </div>
 
       {/* Scans Table */}

@@ -4,7 +4,7 @@
 
 # ShieldDeck
 
-**Self-hosted Multi-VPS Security & Vulnerability Management Panel.**
+**Self-hosted, ultra-lightweight (~70 MB idle RAM) Multi-VPS Security & Vulnerability Management Panel.**
 Spin up in 30 seconds with a single Docker container — scan **Linux OS packages** (Ubuntu, Debian, Alpine), **running Docker images**, and **Node.js projects** across all your VPS hosts over **Agentless SSH** with a central embedded **Trivy** engine.
 
 [![License](https://img.shields.io/badge/License-Apache--2.0-10b981?style=flat-square)](LICENSE)
@@ -16,16 +16,38 @@ Spin up in 30 seconds with a single Docker container — scan **Linux OS package
 
 ---
 
+<p align="center">
+  <img src="docs/screenshots/dashboard.png" alt="ShieldDeck Security Overview Dashboard" width="100%" />
+</p>
+
+---
+
 ## Why ShieldDeck?
 
 - **100% Agentless SSH Architecture:** Never install Trivy, agents, or background daemons on your target VPS servers. ShieldDeck connects over SSH/SFTP, pulls only minimal package metadata (`/etc/os-release`, `dpkg`/`apk` status, and Node.js lockfiles), and runs every scan centrally.
-- **Smart Auto-Discovery & Target Pinning:** Run **Discover Targets** on any server to automatically detect OS packages, running Docker containers, and Node.js projects (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`) while pruning heavy folders (`node_modules`, `.git`, `dist`, `.next`, `.nuxt`, `/var/lib/docker`). Pin or unpin targets or add custom ones manually.
-- **Low-RAM Sequential Trivy Queue (`concurrency = 1`):** Jobs run in a strict FIFO queue with a shared 6-hour cached Trivy vulnerability DB, automatic `/tmp/scan-<id>` cleanup, and graceful warning handling for locally built Docker images.
-- **Live SSE Console & CVE Diffing:** Stream scan progress and dark monospace console logs in real time via Server-Sent Events, with automatic `+new` and `-fixed` CVE diff tracking on every scan.
-- **Actionable Vulnerability Explorer:** Unified CVE table with `Fixable only` enabled by default, click-to-open detail drawer with copyable layer-specific remediation commands (`apt`, `apk`, `npm`/`pnpm`/`yarn`, `docker compose`), and audit-trailed `Ignore / Acknowledge` suppression rules.
-- **Local SQLite Analytics, Schedules & Alerts:** Severity distribution bar, Recharts historical trends, riskiest hosts/targets ranking, global & per-server cron schedules, and Discord / Telegram / Generic Webhook notifications for newly introduced fixable Critical/High CVEs.
+- **Smart Auto-Discovery & Target Pinning:** Run **Discover Targets** on any server (or trigger your first scan directly) to detect OS packages, running Docker containers, and Node.js projects (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`) while pruning heavy folders (`node_modules`, `.git`, `dist`, `.next`, `.nuxt`, `/var/lib/docker`). Pin or unpin targets or add custom ones manually.
+- **Low-RAM Sequential Trivy Queue (`concurrency = 1`):** Jobs execute in a strict FIFO queue with a shared 6-hour cached Trivy vulnerability DB, automatic `/tmp/scan-<id>` cleanup, and graceful warning handling for locally built Docker images.
+- **Live SSE Console & CVE Diffing:** Stream scan progress and dark monospace scanner logs in real time via Server-Sent Events, with automatic `+new` and `-fixed` CVE diff tracking on every run.
+- **Actionable Vulnerability Explorer:** Unified CVE table with `Fixable only` enabled by default, click-to-open detail drawer with one-click copyable remediation commands (`apt`, `apk`, `npm`/`pnpm`/`yarn`, `docker compose`), and audit-trailed `Ignore / Acknowledge` suppression rules.
+- **Local SQLite Analytics, Schedules & Alerts:** Segmented severity distribution bar, Recharts historical trends, riskiest hosts/targets ranking, global & per-server cron schedules, and Discord / Telegram / Generic Webhook notifications for newly introduced fixable Critical/High CVEs.
 - **Encrypted Credentials at Rest:** First-run `/setup` wizard (`bcryptjs` + HTTP-only signed session cookies) and **AES-256-GCM** encryption inside SQLite for all SSH private keys, passphrases, passwords, and webhook URLs.
 - **Single Multi-Arch Container (`linux/amd64` & `linux/arm64`):** Bundles Node.js 22, Express, compiled React SPA, SQLite, and the official architecture-matched Trivy binary into one container with a single `/app/data` volume.
+
+---
+
+## Screenshots
+
+| Unified Vulnerabilities Explorer | One-Click Remediation & CVE Drawer |
+| :---: | :---: |
+| ![ShieldDeck Vulnerabilities](docs/screenshots/vulnerabilities.png) | ![ShieldDeck Vulnerability Details Drawer](docs/screenshots/vulnerabilities-details.png) |
+
+| Auto-Discovered Targets & Pinning | Sequential Trivy Scan Queue |
+| :---: | :---: |
+| ![ShieldDeck Targets](docs/screenshots/targets.png) | ![ShieldDeck Scans Queue](docs/screenshots/scans.png) |
+
+<p align="center">
+  <img src="docs/screenshots/analytics.png" alt="ShieldDeck Local SQLite Security Analytics" width="100%" />
+</p>
 
 ---
 
@@ -78,7 +100,8 @@ docker run -d \
 ```bash
 git clone https://github.com/TheSytx/ShieldDeck.git
 cd ShieldDeck
-docker compose up -d --build
+docker build -t shielddeck:local .
+docker run -d --name shielddeck -p 3000:3000 -v shielddeck_data:/app/data shielddeck:local
 ```
 
 Then open **[http://localhost:3000](http://localhost:3000)**:

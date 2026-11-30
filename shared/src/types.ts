@@ -77,7 +77,7 @@ export interface TargetMetadata {
   osId?: string;
   osName?: string;
   osVersion?: string;
-  packageManager?: 'dpkg' | 'apk';
+  packageManager?: 'dpkg' | 'apk' | 'rpm';
 }
 
 export interface TargetDto {
@@ -240,6 +240,7 @@ export interface AnalyticsResponse {
     high: number;
     medium: number;
     low: number;
+    unknown: number;
     total: number;
   }>;
   trend: Array<{

@@ -151,6 +151,17 @@ export function VulnerabilitiesPage() {
             >
               <SeverityBadge severity="LOW" count={summary.low} />
             </button>
+            {summary.unknown > 0 && (
+              <button
+                type="button"
+                onClick={() =>
+                  setSeverity(severity === 'UNKNOWN' ? 'all' : 'UNKNOWN')
+                }
+                className="transition-opacity hover:opacity-90"
+              >
+                <SeverityBadge severity="UNKNOWN" count={summary.unknown} />
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -208,6 +219,7 @@ export function VulnerabilitiesPage() {
               <SelectItem value="HIGH">High</SelectItem>
               <SelectItem value="MEDIUM">Medium</SelectItem>
               <SelectItem value="LOW">Low</SelectItem>
+              <SelectItem value="UNKNOWN">Unknown</SelectItem>
             </SelectContent>
           </Select>
         </div>

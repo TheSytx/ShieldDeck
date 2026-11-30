@@ -36,6 +36,23 @@ export function buildRemediationCommand(
       };
     }
 
+    const isRpm =
+      vuln.targetMetadata.packageManager === 'rpm' ||
+      vuln.targetIdentifier.startsWith('rpm:') ||
+      ['rhel', 'centos', 'rocky', 'almalinux', 'fedora'].includes(
+        vuln.serverOsId ?? '',
+      );
+
+    if (isRpm) {
+      return {
+        label: 'RHEL / Rocky / Fedora DNF Upgrade',
+        command: `sudo dnf upgrade -y ${vuln.pkgName}`,
+        note: fixed
+          ? `Upgrades ${vuln.pkgName} to patched release ${fixed} or newer.`
+          : `Checks configured DNF repositories for an updated ${vuln.pkgName} package.`,
+      };
+    }
+
     return {
       label: 'Ubuntu / Debian APT Upgrade',
       command: `sudo apt update && sudo apt install --only-upgrade -y ${vuln.pkgName}`,

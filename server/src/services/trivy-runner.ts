@@ -28,6 +28,8 @@ export interface TrivyParsedFinding {
 export interface TrivyScanOutcome {
   findings: TrivyParsedFinding[];
   warning: string | null;
+  packagesScanned: number;
+  detectedOs: string | null;
 }
 
 interface RawTrivyVuln {
@@ -54,8 +56,16 @@ interface RawTrivyVuln {
 }
 
 interface RawTrivyReport {
+  Metadata?: {
+    OS?: {
+      Family?: string;
+      Name?: string;
+    };
+  };
   Results?: Array<{
     Target?: string;
+    Type?: string;
+    Packages?: Array<unknown>;
     Vulnerabilities?: RawTrivyVuln[];
   }>;
 }
@@ -222,14 +232,31 @@ function extractCvss(cvss?: RawTrivyVuln['CVSS']): {
   return { score: null, vector: null };
 }
 
-function parseTrivyReport(stdout: string): TrivyParsedFinding[] {
+function parseTrivyReport(stdout: string): {
+  findings: TrivyParsedFinding[];
+  packagesScanned: number;
+  detectedOs: string | null;
+} {
   const trimmed = stdout.trim();
-  if (!trimmed) return [];
+  if (!trimmed) {
+    return { findings: [], packagesScanned: 0, detectedOs: null };
+  }
 
   const report = JSON.parse(trimmed) as RawTrivyReport;
   const findings: TrivyParsedFinding[] = [];
+  let packagesScanned = 0;
+
+  const osFamily = report.Metadata?.OS?.Family?.trim();
+  const osName = report.Metadata?.OS?.Name?.trim();
+  const detectedOs =
+    osFamily && osFamily.toLowerCase() !== 'none'
+      ? [osFamily, osName].filter(Boolean).join(' ')
+      : null;
 
   for (const result of report.Results ?? []) {
+    if (Array.isArray(result.Packages)) {
+      packagesScanned += result.Packages.length;
+    }
     for (const vuln of result.Vulnerabilities ?? []) {
       if (!vuln.VulnerabilityID || !vuln.PkgName) continue;
       const fixedVersion = vuln.FixedVersion?.trim() || null;
@@ -261,7 +288,7 @@ function parseTrivyReport(stdout: string): TrivyParsedFinding[] {
     }
   }
 
-  return findings;
+  return { findings, packagesScanned, detectedOs };
 }
 
 const COMMON_SCAN_FLAGS = [
@@ -282,6 +309,7 @@ export async function runTrivyRootfs(
   const res = await runProcess(env.trivyBin, [
     'rootfs',
     ...COMMON_SCAN_FLAGS,
+    '--list-all-pkgs',
     '--cache-dir',
     env.trivyCacheDir,
     rootfsDir,
@@ -292,9 +320,28 @@ export async function runTrivyRootfs(
     throw new Error(`Trivy rootfs failed: ${detail || `exit code ${res.code}`}`);
   }
 
+  const parsed = parseTrivyReport(res.stdout);
+  if (!parsed.detectedOs) {
+    const warning =
+      'Trivy could not detect the OS family from staged files (check /etc/os-release, /etc/lsb-release, /etc/debian_version, or /etc/alpine-release).';
+    onLog?.(`[warn] ${warning}`);
+    return {
+      findings: [],
+      warning,
+      packagesScanned: parsed.packagesScanned,
+      detectedOs: null,
+    };
+  }
+
+  onLog?.(
+    `[trivy] Detected OS "${parsed.detectedOs}" — scanned ${parsed.packagesScanned} OS package(s).`,
+  );
+
   return {
-    findings: parseTrivyReport(res.stdout),
+    findings: parsed.findings,
     warning: null,
+    packagesScanned: parsed.packagesScanned,
+    detectedOs: parsed.detectedOs,
   };
 }
 
@@ -306,6 +353,7 @@ export async function runTrivyFs(
   const res = await runProcess(env.trivyBin, [
     'fs',
     ...COMMON_SCAN_FLAGS,
+    '--list-all-pkgs',
     '--cache-dir',
     env.trivyCacheDir,
     fsDir,
@@ -316,9 +364,14 @@ export async function runTrivyFs(
     throw new Error(`Trivy fs failed: ${detail || `exit code ${res.code}`}`);
   }
 
+  const parsed = parseTrivyReport(res.stdout);
+  onLog?.(`[trivy] Scanned ${parsed.packagesScanned} Node.js package(s).`);
+
   return {
-    findings: parseTrivyReport(res.stdout),
+    findings: parsed.findings,
     warning: null,
+    packagesScanned: parsed.packagesScanned,
+    detectedOs: parsed.detectedOs,
   };
 }
 
@@ -357,13 +410,18 @@ export async function runTrivyImage(
       return {
         findings: [],
         warning,
+        packagesScanned: 0,
+        detectedOs: null,
       };
     }
     throw new Error(`Trivy image scan failed for ${imageRef}: ${detail || `exit code ${res.code}`}`);
   }
 
+  const parsed = parseTrivyReport(res.stdout);
   return {
-    findings: parseTrivyReport(res.stdout),
+    findings: parsed.findings,
     warning: null,
+    packagesScanned: parsed.packagesScanned,
+    detectedOs: parsed.detectedOs,
   };
 }
