@@ -21,7 +21,7 @@ RUN npm run build
 # Stage 2: Minimal production runtime with embedded Trivy binary
 FROM node:22-alpine AS runtime
 
-ARG APP_VERSION=1.0.0
+ARG APP_VERSION=1.0.1
 
 WORKDIR /app
 

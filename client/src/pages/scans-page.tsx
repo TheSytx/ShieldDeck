@@ -8,9 +8,11 @@ import {
   StopCircle,
   Trash2,
 } from 'lucide-react';
+import type { ScanDto } from '@shielddeck/shared';
 import { ScanStatusBadge } from '@/components/severity-badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
+import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import {
   Select,
   SelectContent,
@@ -26,6 +28,7 @@ export function ScansPage() {
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const [serverFilter, setServerFilter] = React.useState('all');
+  const [scanToDelete, setScanToDelete] = React.useState<ScanDto | null>(null);
 
   const serversQuery = useQuery({
     queryKey: ['servers'],
@@ -53,8 +56,17 @@ export function ScansPage() {
   const deleteMutation = useMutation({
     mutationFn: (id: number) => api.scans.remove(id),
     onSuccess: () => {
+      setScanToDelete(null);
       queryClient.invalidateQueries({ queryKey: ['scans'] });
-      toast({ variant: 'info', title: 'Scan log deleted' });
+      queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+      toast({ variant: 'info', title: 'Scan record deleted' });
+    },
+    onError: (err) => {
+      toast({
+        variant: 'error',
+        title: 'Failed to delete scan',
+        description: err instanceof Error ? err.message : 'Request failed',
+      });
     },
   });
 
@@ -256,7 +268,7 @@ export function ScansPage() {
                               variant="ghost"
                               className="h-7 w-7"
                               title="Delete scan"
-                              onClick={() => deleteMutation.mutate(scan.id)}
+                              onClick={() => setScanToDelete(scan)}
                             >
                               <Trash2 className="h-3.5 w-3.5 text-zinc-500 hover:text-red-400" />
                             </Button>
@@ -271,6 +283,26 @@ export function ScansPage() {
           </table>
         </div>
       </Card>
+
+      <ConfirmDialog
+        open={Boolean(scanToDelete)}
+        onOpenChange={(open) => {
+          if (!open) setScanToDelete(null);
+        }}
+        title="Delete Scan Record"
+        description={
+          scanToDelete
+            ? `Permanently delete Scan #${scanToDelete.id} for "${scanToDelete.serverName}"? The stored console log and scan summary will be removed.`
+            : ''
+        }
+        confirmLabel="Delete Scan"
+        loading={deleteMutation.isPending}
+        onConfirm={() => {
+          if (scanToDelete) {
+            deleteMutation.mutate(scanToDelete.id);
+          }
+        }}
+      />
     </div>
   );
 }

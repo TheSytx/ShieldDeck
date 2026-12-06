@@ -17,6 +17,7 @@ import { TargetStatusBadge } from '@/components/severity-badge';
 import { TargetModal } from '@/components/target-modal';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
+import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -58,6 +59,9 @@ export function TargetsPage() {
   const [search, setSearch] = React.useState('');
   const [sortBy, setSortBy] = React.useState<TargetSort>('risk');
   const [modalOpen, setModalOpen] = React.useState(false);
+  const [targetToDelete, setTargetToDelete] = React.useState<TargetDto | null>(
+    null,
+  );
 
   const serversQuery = useQuery({
     queryKey: ['servers'],
@@ -107,9 +111,18 @@ export function TargetsPage() {
   const deleteMutation = useMutation({
     mutationFn: (id: number) => api.targets.remove(id),
     onSuccess: () => {
+      setTargetToDelete(null);
       queryClient.invalidateQueries({ queryKey: ['targets'] });
       queryClient.invalidateQueries({ queryKey: ['servers'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboard'] });
       toast({ variant: 'info', title: 'Target removed' });
+    },
+    onError: (err) => {
+      toast({
+        variant: 'error',
+        title: 'Failed to remove target',
+        description: err instanceof Error ? err.message : 'Request failed',
+      });
     },
   });
 
@@ -397,11 +410,7 @@ export function TargetsPage() {
                           variant="ghost"
                           className="h-7 w-7"
                           title="Delete target"
-                          onClick={() => {
-                            if (window.confirm(`Remove target "${target.name}"?`)) {
-                              deleteMutation.mutate(target.id);
-                            }
-                          }}
+                          onClick={() => setTargetToDelete(target)}
                         >
                           <Trash2 className="h-3.5 w-3.5 text-zinc-500 hover:text-red-400" />
                         </Button>
@@ -422,6 +431,26 @@ export function TargetsPage() {
         defaultServerId={
           serverFilter !== 'all' ? Number(serverFilter) : undefined
         }
+      />
+
+      <ConfirmDialog
+        open={Boolean(targetToDelete)}
+        onOpenChange={(open) => {
+          if (!open) setTargetToDelete(null);
+        }}
+        title="Remove Target"
+        description={
+          targetToDelete
+            ? `Remove "${targetToDelete.name}" from ${targetToDelete.serverName}? Associated vulnerability findings for this target will also be deleted.`
+            : ''
+        }
+        confirmLabel="Remove Target"
+        loading={deleteMutation.isPending}
+        onConfirm={() => {
+          if (targetToDelete) {
+            deleteMutation.mutate(targetToDelete.id);
+          }
+        }}
       />
     </div>
   );

@@ -23,6 +23,7 @@ import {
 import { ServerModal } from '@/components/server-modal';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
+import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -53,6 +54,9 @@ export function ServersPage() {
   const [sortBy, setSortBy] = React.useState<SortOption>('risk');
   const [modalOpen, setModalOpen] = React.useState(false);
   const [editingServer, setEditingServer] = React.useState<ServerDto | null>(
+    null,
+  );
+  const [serverToDelete, setServerToDelete] = React.useState<ServerDto | null>(
     null,
   );
   const [busyMap, setBusyMap] = React.useState<Record<string, boolean>>({});
@@ -144,6 +148,7 @@ export function ServersPage() {
   const deleteMutation = useMutation({
     mutationFn: (id: number) => api.servers.remove(id),
     onSuccess: () => {
+      setServerToDelete(null);
       queryClient.invalidateQueries({ queryKey: ['servers'] });
       queryClient.invalidateQueries({ queryKey: ['targets'] });
       queryClient.invalidateQueries({ queryKey: ['dashboard'] });
@@ -318,15 +323,7 @@ export function ServersPage() {
                       variant="ghost"
                       size="icon-sm"
                       title="Delete server"
-                      onClick={() => {
-                        if (
-                          window.confirm(
-                            `Delete server "${server.name}" and all its targets and findings?`,
-                          )
-                        ) {
-                          deleteMutation.mutate(server.id);
-                        }
-                      }}
+                      onClick={() => setServerToDelete(server)}
                     >
                       <Trash2 className="h-3.5 w-3.5 text-zinc-400 hover:text-red-400" />
                     </Button>
@@ -439,6 +436,26 @@ export function ServersPage() {
         open={modalOpen}
         onOpenChange={setModalOpen}
         editingServer={editingServer}
+      />
+
+      <ConfirmDialog
+        open={Boolean(serverToDelete)}
+        onOpenChange={(open) => {
+          if (!open) setServerToDelete(null);
+        }}
+        title="Delete Server"
+        description={
+          serverToDelete
+            ? `Permanently delete "${serverToDelete.name}" (${serverToDelete.host})? All discovered targets, scan history, and vulnerability findings for this host will be removed.`
+            : ''
+        }
+        confirmLabel="Delete Server"
+        loading={deleteMutation.isPending}
+        onConfirm={() => {
+          if (serverToDelete) {
+            deleteMutation.mutate(serverToDelete.id);
+          }
+        }}
       />
     </div>
   );

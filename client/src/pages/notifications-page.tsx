@@ -1,9 +1,13 @@
 import * as React from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Bell, Loader2, Plus, Send, Trash2 } from 'lucide-react';
-import type { NotificationChannelType } from '@shielddeck/shared';
+import type {
+  NotificationChannelDto,
+  NotificationChannelType,
+} from '@shielddeck/shared';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
+import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import {
   Dialog,
   DialogContent,
@@ -41,6 +45,8 @@ export function NotificationsPage() {
   const [botToken, setBotToken] = React.useState('');
   const [chatId, setChatId] = React.useState('');
   const [testingId, setTestingId] = React.useState<number | null>(null);
+  const [channelToDelete, setChannelToDelete] =
+    React.useState<NotificationChannelDto | null>(null);
 
   const channelsQuery = useQuery({
     queryKey: ['notifications'],
@@ -102,8 +108,16 @@ export function NotificationsPage() {
   const deleteMutation = useMutation({
     mutationFn: (id: number) => api.notifications.remove(id),
     onSuccess: () => {
+      setChannelToDelete(null);
       queryClient.invalidateQueries({ queryKey: ['notifications'] });
       toast({ variant: 'info', title: 'Channel deleted' });
+    },
+    onError: (err) => {
+      toast({
+        variant: 'error',
+        title: 'Failed to delete channel',
+        description: err instanceof Error ? err.message : 'Request failed',
+      });
     },
   });
 
@@ -245,11 +259,8 @@ export function NotificationsPage() {
                     <Button
                       size="icon-sm"
                       variant="ghost"
-                      onClick={() => {
-                        if (window.confirm(`Delete channel "${ch.name}"?`)) {
-                          deleteMutation.mutate(ch.id);
-                        }
-                      }}
+                      title="Delete channel"
+                      onClick={() => setChannelToDelete(ch)}
                     >
                       <Trash2 className="h-3.5 w-3.5 text-zinc-500 hover:text-red-400" />
                     </Button>
@@ -424,6 +435,26 @@ export function NotificationsPage() {
           </form>
         </DialogContent>
       </Dialog>
+
+      <ConfirmDialog
+        open={Boolean(channelToDelete)}
+        onOpenChange={(open) => {
+          if (!open) setChannelToDelete(null);
+        }}
+        title="Delete Notification Channel"
+        description={
+          channelToDelete
+            ? `Delete "${channelToDelete.name}"? ShieldDeck will stop delivering vulnerability alerts to this endpoint.`
+            : ''
+        }
+        confirmLabel="Delete Channel"
+        loading={deleteMutation.isPending}
+        onConfirm={() => {
+          if (channelToDelete) {
+            deleteMutation.mutate(channelToDelete.id);
+          }
+        }}
+      />
     </div>
   );
 }
