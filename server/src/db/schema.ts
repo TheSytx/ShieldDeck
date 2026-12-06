@@ -36,7 +36,7 @@ export const servers = sqliteTable('servers', {
   authType: text('auth_type').notNull(),
   encryptedCredential: text('encrypted_credential').notNull(),
   encryptedPassphrase: text('encrypted_passphrase'),
-  scanRoots: text('scan_roots').notNull().default('/srv,/opt,/home,/var/www'),
+  scanRoots: text('scan_roots').notNull().default('/srv,/opt,/home,/root,/var/www'),
   osName: text('os_name'),
   osId: text('os_id'),
   osVersion: text('os_version'),

@@ -163,17 +163,27 @@ export function ConnectionStatusBadge({
   );
 }
 
+export function NotScannedBadge({ className }: { className?: string }) {
+  return (
+    <span
+      className={cn(
+        'inline-flex items-center gap-1.5 rounded-full border border-[#27272a] bg-[#18181b] px-2 py-0.5 text-[11px] font-medium leading-none text-[#a1a1aa]',
+        className,
+      )}
+    >
+      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#71717a]" />
+      <span>Not scanned</span>
+    </span>
+  );
+}
+
 export function TargetStatusBadge({
   status,
 }: {
   status: TargetScanStatus | null;
 }) {
   if (!status) {
-    return (
-      <span className="inline-flex items-center gap-1.5 rounded-full border border-zinc-800 bg-zinc-900 px-2 py-0.5 text-[11px] text-zinc-500">
-        Never scanned
-      </span>
-    );
+    return <NotScannedBadge />;
   }
   if (status === 'clean') return <SeverityBadge severity="CLEAN" />;
   if (status === 'vulnerable') {

@@ -6,7 +6,7 @@ services:
     container_name: shielddeck
     restart: unless-stopped
     ports:
-      - "${PORT:-3000}:3000"
+      - "${BIND_IP:-0.0.0.0}:${PORT:-3000}:3000"
     environment:
       NODE_ENV: production
       PORT: 3000

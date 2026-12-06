@@ -16,6 +16,7 @@ import type { VulnerabilityDto } from '@shielddeck/shared';
 import { LayerBadge } from '@/components/layer-badge';
 import {
   ConnectionStatusBadge,
+  NotScannedBadge,
   ScanStatusBadge,
   SeverityBadge,
 } from '@/components/severity-badge';
@@ -315,7 +316,9 @@ export function DashboardPage() {
                   </div>
 
                   <div className="flex shrink-0 items-center gap-1.5 font-mono text-[11px]">
-                    {srv.counts.total === 0 ? (
+                    {!srv.lastScannedAt ? (
+                      <NotScannedBadge />
+                    ) : srv.counts.total === 0 ? (
                       <SeverityBadge severity="CLEAN" />
                     ) : (
                       <>

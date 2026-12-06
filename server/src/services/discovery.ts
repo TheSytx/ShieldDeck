@@ -193,10 +193,30 @@ export async function discoverServerTargets(
       }
     }
 
-    // 3. Node.js lockfile discovery within configured scan roots
+    // 3. Node.js lockfile discovery within configured scan roots + SSH user's $HOME
     const roots = sanitizeScanRoots(
-      server.scanRoots || '/srv,/opt,/home,/var/www',
+      server.scanRoots || '/srv,/opt,/home,/root,/var/www',
     );
+    const homeRes = await execCommand(client, 'printf "%s" "$HOME"', 10000);
+    const remoteHome = homeRes.stdout.trim();
+    if (
+      remoteHome.startsWith('/') &&
+      remoteHome !== '/' &&
+      !remoteHome.includes('\n') &&
+      !remoteHome.includes("'")
+    ) {
+      const normalizedHome = remoteHome.replace(/\/+$/, '');
+      const alreadyCovered = roots.some((root) => {
+        const normRoot = root.replace(/\/+$/, '');
+        return (
+          normalizedHome === normRoot ||
+          normalizedHome.startsWith(`${normRoot}/`)
+        );
+      });
+      if (!alreadyCovered) {
+        roots.push(normalizedHome);
+      }
+    }
     if (roots.length > 0) {
       const findRes = await execCommand(
         client,

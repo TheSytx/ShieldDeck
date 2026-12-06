@@ -26,7 +26,7 @@ export function bootstrapDatabase(): void {
       auth_type TEXT NOT NULL,
       encrypted_credential TEXT NOT NULL,
       encrypted_passphrase TEXT,
-      scan_roots TEXT NOT NULL DEFAULT '/srv,/opt,/home,/var/www',
+      scan_roots TEXT NOT NULL DEFAULT '/srv,/opt,/home,/root,/var/www',
       os_name TEXT,
       os_id TEXT,
       os_version TEXT,

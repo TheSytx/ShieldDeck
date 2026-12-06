@@ -1,7 +1,8 @@
 import { Link, useLocation } from 'react-router-dom';
-import { ChevronRight, Loader2, Plus, Radar } from 'lucide-react';
+import { ChevronRight, Plus, Radar } from 'lucide-react';
 import type { QueueStatusDto } from '@shielddeck/shared';
 import { Button } from '@/components/ui/button';
+import { Spinner } from '@/components/ui/spinner';
 
 interface TopbarProps {
   queue?: QueueStatusDto;
@@ -74,7 +75,7 @@ export function Topbar({
             to={`/scans/${queue.activeScanId}`}
             className="flex h-9 items-center gap-2 rounded-md border border-[#10b981]/30 bg-[#10b981]/10 px-3 text-xs font-medium text-[#05d7a0] transition-colors hover:bg-[#10b981]/15"
           >
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            <Spinner />
             <span>
               Scanning {queue.activeServerName ?? `#${queue.activeScanId}`}
               {queue.queuedCount > 0 ? ` (+${queue.queuedCount} queued)` : ''}
@@ -117,9 +118,9 @@ export function Topbar({
               className="h-9"
             >
               {scanningAll ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                <Spinner />
               ) : (
-                <Radar className="h-3.5 w-3.5" />
+                <Radar className="h-3.5 w-3.5 shrink-0" />
               )}
               Scan All
             </Button>

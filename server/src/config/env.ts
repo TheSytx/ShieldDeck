@@ -29,6 +29,6 @@ export const env = {
   cookieSecure: process.env.COOKIE_SECURE === 'true',
   disableUpdateCheck: process.env.DISABLE_UPDATE_CHECK === 'true',
   githubRepo: process.env.GITHUB_REPO?.trim() || 'TheSytx/ShieldDeck',
-  appVersion: process.env.APP_VERSION?.trim() || '1.0.1',
+  appVersion: process.env.APP_VERSION?.trim() || '1.0.2',
   scanTempBase: process.env.SCAN_TEMP_DIR || '/tmp',
 };

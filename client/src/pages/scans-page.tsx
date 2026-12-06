@@ -4,7 +4,6 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Activity,
   ExternalLink,
-  Loader2,
   StopCircle,
   Trash2,
 } from 'lucide-react';
@@ -13,6 +12,7 @@ import { ScanStatusBadge } from '@/components/severity-badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
+import { Spinner } from '@/components/ui/spinner';
 import {
   Select,
   SelectContent,
@@ -89,7 +89,7 @@ export function ScansPage() {
         <Card className="border-[#10b981]/30">
           <CardContent className="flex flex-wrap items-center justify-between gap-3 p-3.5">
             <div className="flex items-center gap-2.5 text-xs">
-              <Loader2 className="h-4 w-4 animate-spin text-[#05d7a0]" />
+              <Spinner className="text-[#05d7a0]" />
               <span className="font-medium text-zinc-100">
                 Active Job: #{queue.activeScanId} ({queue.activeServerName})
               </span>

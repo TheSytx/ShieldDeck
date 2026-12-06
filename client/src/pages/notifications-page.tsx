@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bell, Loader2, Plus, Send, Trash2 } from 'lucide-react';
+import { Bell, Plus, Send, Trash2 } from 'lucide-react';
 import type {
   NotificationChannelDto,
   NotificationChannelType,
@@ -8,6 +8,7 @@ import type {
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
+import { Spinner } from '@/components/ui/spinner';
 import {
   Dialog,
   DialogContent,
@@ -250,9 +251,9 @@ export function NotificationsPage() {
                       onClick={() => handleTest(ch.id)}
                     >
                       {testingId === ch.id ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        <Spinner />
                       ) : (
-                        <Send className="h-3.5 w-3.5 text-[#05d7a0]" />
+                        <Send className="h-3.5 w-3.5 shrink-0 text-[#05d7a0]" />
                       )}
                       Send Test
                     </Button>

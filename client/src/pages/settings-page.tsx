@@ -6,11 +6,11 @@ import {
   Database,
   ExternalLink,
   KeyRound,
-  Loader2,
   RefreshCw,
   Tag,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { Spinner } from '@/components/ui/spinner';
 import {
   Card,
   CardContent,
@@ -276,9 +276,9 @@ export function SettingsPage() {
                 onClick={() => refreshTrivyMutation.mutate()}
               >
                 {refreshTrivyMutation.isPending ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  <Spinner />
                 ) : (
-                  <RefreshCw className="h-3.5 w-3.5 text-[#05d7a0]" />
+                  <RefreshCw className="h-3.5 w-3.5 shrink-0 text-[#05d7a0]" />
                 )}
                 Refresh Trivy DB Now
               </Button>
@@ -354,9 +354,9 @@ export function SettingsPage() {
                 onClick={handleCheckUpdates}
               >
                 {checkingUpdate ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  <Spinner />
                 ) : (
-                  <RefreshCw className="h-3.5 w-3.5" />
+                  <RefreshCw className="h-3.5 w-3.5 shrink-0" />
                 )}
                 Check for Updates
               </Button>

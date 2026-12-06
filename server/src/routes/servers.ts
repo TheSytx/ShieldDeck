@@ -36,7 +36,7 @@ const createServerSchema = z.object({
   scanRoots: z
     .string()
     .trim()
-    .default('/srv,/opt,/home,/var/www'),
+    .default('/srv,/opt,/home,/root,/var/www'),
   scheduleEnabled: z.boolean().default(false),
   scheduleCron: z.string().trim().optional().nullable(),
 });
@@ -97,7 +97,7 @@ serversRouter.post('/', (req, res, next) => {
         encryptedPassphrase: parsed.passphrase
           ? encryptSecret(parsed.passphrase)
           : null,
-        scanRoots: parsed.scanRoots || '/srv,/opt,/home,/var/www',
+        scanRoots: parsed.scanRoots || '/srv,/opt,/home,/root,/var/www',
         scheduleEnabled: parsed.scheduleEnabled,
         scheduleCron: parsed.scheduleCron || null,
         connectionStatus: 'unknown',

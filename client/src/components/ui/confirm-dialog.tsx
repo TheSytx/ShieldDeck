@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { AlertTriangle, Loader2 } from 'lucide-react';
+import { AlertTriangle } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -9,6 +9,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
+import { Spinner } from '@/components/ui/spinner';
 import { cn } from '@/lib/utils';
 
 export interface ConfirmDialogProps {
@@ -86,7 +87,7 @@ export function ConfirmDialog({
                 'bg-[#ef4444] text-white hover:bg-[#dc2626] focus-visible:ring-[#ef4444] disabled:bg-[#18181b] disabled:text-[#71717a] disabled:border disabled:border-[#222226]',
             )}
           >
-            {loading && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+            {loading && <Spinner />}
             {confirmLabel}
           </Button>
         </DialogFooter>

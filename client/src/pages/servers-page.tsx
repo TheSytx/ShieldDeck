@@ -6,7 +6,6 @@ import {
   ChevronDown,
   Clock,
   Compass,
-  Loader2,
   Pencil,
   PlugZap,
   Plus,
@@ -18,12 +17,14 @@ import {
 import type { ServerDto } from '@shielddeck/shared';
 import {
   ConnectionStatusBadge,
+  NotScannedBadge,
   SeverityBadge,
 } from '@/components/severity-badge';
 import { ServerModal } from '@/components/server-modal';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
+import { Spinner } from '@/components/ui/spinner';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -333,7 +334,9 @@ export function ServersPage() {
                 {/* Stats Row */}
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#222226] bg-[#09090b] px-3 py-2 text-xs">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    {server.counts.total === 0 ? (
+                    {!server.lastScannedAt ? (
+                      <NotScannedBadge />
+                    ) : server.counts.total === 0 ? (
                       <SeverityBadge severity="CLEAN" />
                     ) : (
                       <>
@@ -391,9 +394,9 @@ export function ServersPage() {
                     onClick={() => handleTestConnection(server)}
                   >
                     {busyMap[`test-${server.id}`] ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      <Spinner />
                     ) : (
-                      <PlugZap className="h-3.5 w-3.5" />
+                      <PlugZap className="h-3.5 w-3.5 shrink-0" />
                     )}
                     Test SSH
                   </Button>
@@ -405,9 +408,9 @@ export function ServersPage() {
                     onClick={() => handleDiscover(server)}
                   >
                     {busyMap[`discover-${server.id}`] ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      <Spinner />
                     ) : (
-                      <Compass className="h-3.5 w-3.5 text-[#05d7a0]" />
+                      <Compass className="h-3.5 w-3.5 shrink-0 text-[#05d7a0]" />
                     )}
                     Discover Targets
                   </Button>
@@ -419,9 +422,9 @@ export function ServersPage() {
                     className="ml-auto"
                   >
                     {busyMap[`scan-${server.id}`] ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      <Spinner />
                     ) : (
-                      <Radar className="h-3.5 w-3.5" />
+                      <Radar className="h-3.5 w-3.5 shrink-0" />
                     )}
                     Scan Server
                   </Button>

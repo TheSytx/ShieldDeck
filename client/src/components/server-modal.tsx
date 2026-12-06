@@ -1,8 +1,9 @@
 import * as React from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { CheckCircle2, Loader2, PlugZap, XCircle } from 'lucide-react';
+import { CheckCircle2, PlugZap, XCircle } from 'lucide-react';
 import type { ServerDto, SshTestResult } from '@shielddeck/shared';
 import { Button } from '@/components/ui/button';
+import { Spinner } from '@/components/ui/spinner';
 import {
   Dialog,
   DialogContent,
@@ -44,7 +45,7 @@ export function ServerModal({
   const [authType, setAuthType] = React.useState<'key' | 'password'>('key');
   const [credential, setCredential] = React.useState('');
   const [passphrase, setPassphrase] = React.useState('');
-  const [scanRoots, setScanRoots] = React.useState('/srv,/opt,/home,/var/www');
+  const [scanRoots, setScanRoots] = React.useState('/srv,/opt,/home,/root,/var/www');
   const [scheduleEnabled, setScheduleEnabled] = React.useState(false);
   const [scheduleCron, setScheduleCron] = React.useState('0 3 * * *');
   const [testResult, setTestResult] = React.useState<SshTestResult | null>(null);
@@ -71,7 +72,7 @@ export function ServerModal({
       setAuthType('key');
       setCredential('');
       setPassphrase('');
-      setScanRoots('/srv,/opt,/home,/var/www');
+      setScanRoots('/srv,/opt,/home,/root,/var/www');
       setScheduleEnabled(false);
       setScheduleCron('0 3 * * *');
     }
@@ -121,7 +122,7 @@ export function ServerModal({
           credential: credential.trim() ? credential : undefined,
           passphrase:
             authType === 'key' && passphrase.trim() ? passphrase : undefined,
-          scanRoots: scanRoots.trim() || '/srv,/opt,/home,/var/www',
+          scanRoots: scanRoots.trim() || '/srv,/opt,/home,/root,/var/www',
           scheduleEnabled,
           scheduleCron: scheduleEnabled ? scheduleCron.trim() : null,
         });
@@ -134,7 +135,7 @@ export function ServerModal({
         authType,
         credential,
         passphrase: authType === 'key' && passphrase.trim() ? passphrase : null,
-        scanRoots: scanRoots.trim() || '/srv,/opt,/home,/var/www',
+        scanRoots: scanRoots.trim() || '/srv,/opt,/home,/root,/var/www',
         scheduleEnabled,
         scheduleCron: scheduleEnabled ? scheduleCron.trim() : null,
       });
@@ -306,9 +307,12 @@ export function ServerModal({
                   <Input
                     value={scanRoots}
                     onChange={(e) => setScanRoots(e.target.value)}
-                    placeholder="/srv,/opt,/home,/var/www"
+                    placeholder="/srv,/opt,/home,/root,/var/www"
                     className="font-mono text-xs"
                   />
+                  <p className="text-[11px] text-zinc-500">
+                    Includes <span className="font-mono text-zinc-400">/root</span> and the SSH user&apos;s <span className="font-mono text-zinc-400">$HOME</span> automatically.
+                  </p>
                 </div>
               </div>
             </div>
@@ -339,9 +343,12 @@ export function ServerModal({
                 <Input
                   value={scanRoots}
                   onChange={(e) => setScanRoots(e.target.value)}
-                  placeholder="/srv,/opt,/home,/var/www"
+                  placeholder="/srv,/opt,/home,/root,/var/www"
                   className="font-mono text-xs"
                 />
+                <p className="text-[11px] text-zinc-500">
+                  Includes <span className="font-mono text-zinc-400">/root</span> and the SSH user&apos;s <span className="font-mono text-zinc-400">$HOME</span> automatically.
+                </p>
               </div>
             </div>
           )}
@@ -418,9 +425,9 @@ export function ServerModal({
               onClick={() => testMutation.mutate()}
             >
               {testMutation.isPending ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                <Spinner />
               ) : (
-                <PlugZap className="h-3.5 w-3.5 text-[#05d7a0]" />
+                <PlugZap className="h-3.5 w-3.5 shrink-0 text-[#05d7a0]" />
               )}
               Test Connection
             </Button>
