@@ -72,6 +72,7 @@ class ScanQueueManager {
   private queue: number[] = [];
   private activeScanId: number | null = null;
   private activeServerName: string | null = null;
+  private activeAbortController: AbortController | null = null;
   private cancelledIds = new Set<number>();
   private processing = false;
 
@@ -159,7 +160,21 @@ class ScanQueueManager {
     }
 
     if (this.activeScanId === scanId) {
+      const alreadyCancelling = this.cancelledIds.has(scanId);
       this.cancelledIds.add(scanId);
+      if (!alreadyCancelling) {
+        db.update(scans)
+          .set({
+            currentStep: 'Cancelling scan...',
+          })
+          .where(eq(scans.id, scanId))
+          .run();
+        const updatingDto = getScanDtoById(scanId);
+        if (updatingDto) {
+          sseHub.broadcast('scan:updated', { scan: updatingDto });
+        }
+      }
+      this.activeAbortController?.abort();
       const dto = getScanDtoById(scanId)!;
       return dto;
     }
@@ -168,6 +183,25 @@ class ScanQueueManager {
     if (!existing) {
       throw new Error('Scan not found');
     }
+
+    // Handle orphaned active rows that are no longer tracked in memory
+    if (existing.status === 'running' || existing.status === 'queued') {
+      db.update(scans)
+        .set({
+          status: 'cancelled',
+          progress: 0,
+          currentStep: 'Cancelled',
+          errorMessage: 'Scan cancelled by user',
+          finishedAt: now,
+        })
+        .where(eq(scans.id, scanId))
+        .run();
+      const dto = getScanDtoById(scanId)!;
+      sseHub.broadcast('scan:completed', { scan: dto });
+      this.emitQueueStatus();
+      return dto;
+    }
+
     return existing;
   }
 
@@ -183,12 +217,15 @@ class ScanQueueManager {
 
     this.processing = true;
     this.activeScanId = nextScanId;
+    const abortController = new AbortController();
+    this.activeAbortController = abortController;
 
     try {
-      await this.executeScan(nextScanId);
+      await this.executeScan(nextScanId, abortController.signal);
     } catch (err) {
       console.error(`[ShieldDeck] Fatal error in scan #${nextScanId}:`, err);
     } finally {
+      this.activeAbortController = null;
       this.cancelledIds.delete(nextScanId);
       this.activeScanId = null;
       this.activeServerName = null;
@@ -200,9 +237,15 @@ class ScanQueueManager {
     }
   }
 
-  private async executeScan(scanId: number): Promise<void> {
+  private async executeScan(scanId: number, signal: AbortSignal): Promise<void> {
     const scanRow = db.select().from(scans).where(eq(scans.id, scanId)).get();
     if (!scanRow || scanRow.status === 'cancelled') return;
+
+    const assertNotCancelled = () => {
+      if (signal.aborted || this.cancelledIds.has(scanId)) {
+        throw new Error('__SCAN_CANCELLED__');
+      }
+    };
 
     const server = db
       .select()
@@ -300,6 +343,7 @@ class ScanQueueManager {
           const discovery = await discoverServerTargets(
             server.id,
             listTargetsWithStats,
+            signal,
           );
           appendLog(
             `[discover] Found ${discovery.osFound} OS, ${discovery.dockerFound} Docker, ${discovery.nodejsFound} Node.js target(s).`,
@@ -318,6 +362,32 @@ class ScanQueueManager {
             targetsTotal: selectedTargets.length,
           });
         } catch (discErr) {
+          if (
+            signal.aborted ||
+            this.cancelledIds.has(scanId) ||
+            (discErr instanceof Error && discErr.message === '__SCAN_CANCELLED__')
+          ) {
+            const finishedAt = new Date().toISOString();
+            const durationMs = Date.now() - startMs;
+            appendLog('[cancelled] Scan cancelled by user.');
+            db.update(scans)
+              .set({
+                status: 'cancelled',
+                progress: 0,
+                currentStep: 'Cancelled',
+                errorMessage: 'Scan cancelled by user',
+                durationMs,
+                finishedAt,
+                logsText: logsBuffer,
+              })
+              .where(eq(scans.id, scanId))
+              .run();
+            const cancelledDto = getScanDtoById(scanId);
+            if (cancelledDto) {
+              sseHub.broadcast('scan:completed', { scan: cancelledDto });
+            }
+            return;
+          }
           const msg =
             discErr instanceof Error
               ? discErr.message
@@ -359,12 +429,11 @@ class ScanQueueManager {
     const newlyDiscoveredAlerts: AlertVulnerability[] = [];
 
     try {
+      assertNotCancelled();
       updateProgress(8, 'Checking Trivy vulnerability database');
-      await ensureTrivyDbFresh(appendLog);
+      await ensureTrivyDbFresh(appendLog, false, signal);
 
-      if (this.cancelledIds.has(scanId)) {
-        throw new Error('__SCAN_CANCELLED__');
-      }
+      assertNotCancelled();
 
       const osTargets = selectedTargets.filter((t) => t.type === 'os');
       const nodeTargets = selectedTargets.filter((t) => t.type === 'nodejs');
@@ -378,123 +447,137 @@ class ScanQueueManager {
         appendLog(`Establishing agentless SSH connection to ${server.username}@${server.host}:${server.port}...`);
         const sshConfig = buildSshConfigFromEncrypted(server);
 
-        await withSshClient(sshConfig, async (client) => {
-          appendLog('SSH connection established. Pulling package metadata via SFTP...');
+        await withSshClient(
+          sshConfig,
+          async (client) => {
+            appendLog('SSH connection established. Pulling package metadata via SFTP...');
 
-          for (const target of osTargets) {
-            const osDir = path.join(tempDir, `os-${target.id}`);
-            fs.mkdirSync(osDir, { recursive: true });
+            for (const target of osTargets) {
+              assertNotCancelled();
+              const osDir = path.join(tempDir, `os-${target.id}`);
+              fs.mkdirSync(osDir, { recursive: true });
 
-            // Pull OS identity files expected by Trivy's rootfs analyzers
-            const hasOsRelease = await downloadRemoteFile(
-              client,
-              '/etc/os-release',
-              path.join(osDir, 'etc', 'os-release'),
-            );
-            if (hasOsRelease) {
-              const usrLibDir = path.join(osDir, 'usr', 'lib');
-              fs.mkdirSync(usrLibDir, { recursive: true });
-              fs.copyFileSync(
+              // Pull OS identity files expected by Trivy's rootfs analyzers
+              const hasOsRelease = await downloadRemoteFile(
+                client,
+                '/etc/os-release',
                 path.join(osDir, 'etc', 'os-release'),
-                path.join(usrLibDir, 'os-release'),
+                signal,
               );
-            }
+              if (hasOsRelease) {
+                const usrLibDir = path.join(osDir, 'usr', 'lib');
+                fs.mkdirSync(usrLibDir, { recursive: true });
+                fs.copyFileSync(
+                  path.join(osDir, 'etc', 'os-release'),
+                  path.join(usrLibDir, 'os-release'),
+                );
+              }
 
-            const optionalOsFiles = [
-              ['/etc/lsb-release', path.join(osDir, 'etc', 'lsb-release')],
-              ['/etc/debian_version', path.join(osDir, 'etc', 'debian_version')],
-              ['/etc/alpine-release', path.join(osDir, 'etc', 'alpine-release')],
-              ['/etc/redhat-release', path.join(osDir, 'etc', 'redhat-release')],
-            ] as const;
+              const optionalOsFiles = [
+                ['/etc/lsb-release', path.join(osDir, 'etc', 'lsb-release')],
+                ['/etc/debian_version', path.join(osDir, 'etc', 'debian_version')],
+                ['/etc/alpine-release', path.join(osDir, 'etc', 'alpine-release')],
+                ['/etc/redhat-release', path.join(osDir, 'etc', 'redhat-release')],
+              ] as const;
 
-            const stagedIdentityFiles: string[] = [];
-            if (hasOsRelease) stagedIdentityFiles.push('etc/os-release');
-            for (const [remotePath, localPath] of optionalOsFiles) {
-              if (await downloadRemoteFile(client, remotePath, localPath)) {
-                stagedIdentityFiles.push(remotePath.slice(1));
+              const stagedIdentityFiles: string[] = [];
+              if (hasOsRelease) stagedIdentityFiles.push('etc/os-release');
+              for (const [remotePath, localPath] of optionalOsFiles) {
+                if (await downloadRemoteFile(client, remotePath, localPath, signal)) {
+                  stagedIdentityFiles.push(remotePath.slice(1));
+                }
+              }
+
+              let hasPkgDb = false;
+              if (target.identifier.startsWith('apk:')) {
+                hasPkgDb = await downloadRemoteFile(
+                  client,
+                  '/lib/apk/db/installed',
+                  path.join(osDir, 'lib', 'apk', 'db', 'installed'),
+                  signal,
+                );
+              } else if (target.identifier.startsWith('rpm:')) {
+                const remoteRpmPath = target.identifier.slice(4) || '/var/lib/rpm/rpmdb.sqlite';
+                const rpmBase = path.posix.basename(remoteRpmPath);
+                hasPkgDb = await downloadRemoteFile(
+                  client,
+                  remoteRpmPath,
+                  path.join(osDir, 'var', 'lib', 'rpm', rpmBase),
+                  signal,
+                );
+              } else {
+                hasPkgDb = await downloadRemoteFile(
+                  client,
+                  '/var/lib/dpkg/status',
+                  path.join(osDir, 'var', 'lib', 'dpkg', 'status'),
+                  signal,
+                );
+                const statusDCount = await downloadRemoteDirectoryFiles(
+                  client,
+                  '/var/lib/dpkg/status.d',
+                  path.join(osDir, 'var', 'lib', 'dpkg', 'status.d'),
+                  500,
+                  signal,
+                );
+                if (statusDCount > 0) {
+                  hasPkgDb = true;
+                  stagedIdentityFiles.push(`var/lib/dpkg/status.d (${statusDCount})`);
+                }
+              }
+
+              if ((hasOsRelease || stagedIdentityFiles.length > 0) && hasPkgDb) {
+                stagedOsPaths.set(target.id, osDir);
+                appendLog(
+                  `[ssh] Staged OS metadata for "${target.name}" (${stagedIdentityFiles.join(', ')})`,
+                );
+              } else {
+                appendLog(
+                  `[warn] Could not fetch required OS identity or package database for "${target.name}"`,
+                );
               }
             }
 
-            let hasPkgDb = false;
-            if (target.identifier.startsWith('apk:')) {
-              hasPkgDb = await downloadRemoteFile(
+            for (const target of nodeTargets) {
+              assertNotCancelled();
+              const meta = parseTargetMetadata(target.metadataJson);
+              const nodeDir = path.join(tempDir, `node-${target.id}`);
+              fs.mkdirSync(nodeDir, { recursive: true });
+
+              const candidates = meta.lockfile
+                ? [meta.lockfile]
+                : ['pnpm-lock.yaml', 'yarn.lock', 'package-lock.json'];
+
+              let pulledLockfile: string | null = null;
+              for (const candidate of candidates) {
+                const ok = await downloadRemoteFile(
+                  client,
+                  path.posix.join(target.identifier, candidate),
+                  path.join(nodeDir, candidate),
+                  signal,
+                );
+                if (ok) {
+                  pulledLockfile = candidate;
+                  break;
+                }
+              }
+
+              await downloadRemoteFile(
                 client,
-                '/lib/apk/db/installed',
-                path.join(osDir, 'lib', 'apk', 'db', 'installed'),
+                path.posix.join(target.identifier, 'package.json'),
+                path.join(nodeDir, 'package.json'),
+                signal,
               );
-            } else if (target.identifier.startsWith('rpm:')) {
-              const remoteRpmPath = target.identifier.slice(4) || '/var/lib/rpm/rpmdb.sqlite';
-              const rpmBase = path.posix.basename(remoteRpmPath);
-              hasPkgDb = await downloadRemoteFile(
-                client,
-                remoteRpmPath,
-                path.join(osDir, 'var', 'lib', 'rpm', rpmBase),
-              );
-            } else {
-              hasPkgDb = await downloadRemoteFile(
-                client,
-                '/var/lib/dpkg/status',
-                path.join(osDir, 'var', 'lib', 'dpkg', 'status'),
-              );
-              const statusDCount = await downloadRemoteDirectoryFiles(
-                client,
-                '/var/lib/dpkg/status.d',
-                path.join(osDir, 'var', 'lib', 'dpkg', 'status.d'),
-              );
-              if (statusDCount > 0) {
-                hasPkgDb = true;
-                stagedIdentityFiles.push(`var/lib/dpkg/status.d (${statusDCount})`);
+
+              if (pulledLockfile) {
+                stagedNodePaths.set(target.id, nodeDir);
+                appendLog(`[ssh] Staged ${pulledLockfile} from ${target.identifier}`);
+              } else {
+                appendLog(`[warn] Lockfile not found in ${target.identifier}; skipping target.`);
               }
             }
-
-            if ((hasOsRelease || stagedIdentityFiles.length > 0) && hasPkgDb) {
-              stagedOsPaths.set(target.id, osDir);
-              appendLog(
-                `[ssh] Staged OS metadata for "${target.name}" (${stagedIdentityFiles.join(', ')})`,
-              );
-            } else {
-              appendLog(
-                `[warn] Could not fetch required OS identity or package database for "${target.name}"`,
-              );
-            }
-          }
-
-          for (const target of nodeTargets) {
-            const meta = parseTargetMetadata(target.metadataJson);
-            const nodeDir = path.join(tempDir, `node-${target.id}`);
-            fs.mkdirSync(nodeDir, { recursive: true });
-
-            const candidates = meta.lockfile
-              ? [meta.lockfile]
-              : ['pnpm-lock.yaml', 'yarn.lock', 'package-lock.json'];
-
-            let pulledLockfile: string | null = null;
-            for (const candidate of candidates) {
-              const ok = await downloadRemoteFile(
-                client,
-                path.posix.join(target.identifier, candidate),
-                path.join(nodeDir, candidate),
-              );
-              if (ok) {
-                pulledLockfile = candidate;
-                break;
-              }
-            }
-
-            await downloadRemoteFile(
-              client,
-              path.posix.join(target.identifier, 'package.json'),
-              path.join(nodeDir, 'package.json'),
-            );
-
-            if (pulledLockfile) {
-              stagedNodePaths.set(target.id, nodeDir);
-              appendLog(`[ssh] Staged ${pulledLockfile} from ${target.identifier}`);
-            } else {
-              appendLog(`[warn] Lockfile not found in ${target.identifier}; skipping target.`);
-            }
-          }
-        });
+          },
+          signal,
+        );
 
         db.update(servers)
           .set({
@@ -511,9 +594,7 @@ class ScanQueueManager {
       const ignores = listAllIgnoreRules();
 
       for (const target of selectedTargets) {
-        if (this.cancelledIds.has(scanId)) {
-          throw new Error('__SCAN_CANCELLED__');
-        }
+        assertNotCancelled();
 
         const baseProgress = 25 + Math.round((targetsCompleted / total) * 70);
         updateProgress(baseProgress, `Scanning ${target.type.toUpperCase()}: ${target.name}`, {
@@ -530,7 +611,7 @@ class ScanQueueManager {
             if (!staged) {
               warning = 'OS package metadata could not be downloaded over SSH.';
             } else {
-              const out = await runTrivyRootfs(staged, appendLog);
+              const out = await runTrivyRootfs(staged, appendLog, signal);
               findings = out.findings;
               warning = out.warning;
             }
@@ -539,20 +620,29 @@ class ScanQueueManager {
             if (!staged) {
               warning = `No supported lockfile found in ${target.identifier}.`;
             } else {
-              const out = await runTrivyFs(staged, appendLog);
+              const out = await runTrivyFs(staged, appendLog, signal);
               findings = out.findings;
               warning = out.warning;
             }
           } else if (target.type === 'docker') {
-            const out = await runTrivyImage(target.identifier, appendLog);
+            const out = await runTrivyImage(target.identifier, appendLog, signal);
             findings = out.findings;
             warning = out.warning;
           }
         } catch (err) {
+          if (
+            signal.aborted ||
+            this.cancelledIds.has(scanId) ||
+            (err instanceof Error && err.message === '__SCAN_CANCELLED__')
+          ) {
+            throw new Error('__SCAN_CANCELLED__');
+          }
           failedError =
             err instanceof Error ? err.message : 'Unexpected scanner error';
           appendLog(`[error] Target "${target.name}" failed: ${failedError}`);
         }
+
+        assertNotCancelled();
 
         const now = new Date().toISOString();
 
@@ -631,6 +721,8 @@ class ScanQueueManager {
 
         targetsCompleted += 1;
       }
+
+      assertNotCancelled();
 
       // Compute final server-wide open counts (excluding ignored)
       const openVulns = db
@@ -717,7 +809,9 @@ class ScanQueueManager {
       const finishedAt = new Date().toISOString();
       const durationMs = Date.now() - startMs;
       const isCancelled =
-        err instanceof Error && err.message === '__SCAN_CANCELLED__';
+        signal.aborted ||
+        this.cancelledIds.has(scanId) ||
+        (err instanceof Error && err.message === '__SCAN_CANCELLED__');
       const errorMessage = isCancelled
         ? 'Scan cancelled by user'
         : err instanceof Error

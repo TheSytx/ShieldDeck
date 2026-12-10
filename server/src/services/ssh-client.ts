@@ -63,38 +63,74 @@ function toConnectConfig(config: SshConnectionConfig): ConnectConfig {
 export async function withSshClient<T>(
   config: SshConnectionConfig,
   fn: (client: Ssh2Client) => Promise<T>,
+  signal?: AbortSignal,
 ): Promise<T> {
+  if (signal?.aborted) {
+    throw new Error('__SCAN_CANCELLED__');
+  }
+
   const client = new Ssh2Client();
 
-  await new Promise<void>((resolve, reject) => {
-    let settled = false;
-    const onReady = () => {
-      if (settled) return;
-      settled = true;
-      client.off('error', onError);
-      resolve();
-    };
-    const onError = (err: Error) => {
-      if (settled) return;
-      settled = true;
-      client.off('ready', onReady);
-      reject(err);
-    };
-
-    client.once('ready', onReady);
-    client.once('error', onError);
-
+  const onSessionAbort = () => {
     try {
-      client.connect(toConnectConfig(config));
-    } catch (err) {
-      settled = true;
-      reject(err);
+      client.destroy();
+    } catch {
+      try {
+        client.end();
+      } catch {
+        // Ignore disconnect errors
+      }
     }
-  });
+  };
+
+  signal?.addEventListener('abort', onSessionAbort, { once: true });
 
   try {
+    await new Promise<void>((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(new Error('__SCAN_CANCELLED__'));
+        return;
+      }
+
+      let settled = false;
+      const onConnectAbort = () => {
+        if (settled) return;
+        settled = true;
+        client.off('ready', onReady);
+        client.off('error', onError);
+        reject(new Error('__SCAN_CANCELLED__'));
+      };
+      const onReady = () => {
+        if (settled) return;
+        settled = true;
+        client.off('error', onError);
+        signal?.removeEventListener('abort', onConnectAbort);
+        resolve();
+      };
+      const onError = (err: Error) => {
+        if (settled) return;
+        settled = true;
+        client.off('ready', onReady);
+        signal?.removeEventListener('abort', onConnectAbort);
+        reject(signal?.aborted ? new Error('__SCAN_CANCELLED__') : err);
+      };
+
+      client.once('ready', onReady);
+      client.once('error', onError);
+      signal?.addEventListener('abort', onConnectAbort, { once: true });
+
+      try {
+        client.connect(toConnectConfig(config));
+      } catch (err) {
+        settled = true;
+        signal?.removeEventListener('abort', onConnectAbort);
+        reject(err);
+      }
+    });
+
     return await fn(client);
   } finally {
+    signal?.removeEventListener('abort', onSessionAbort);
     try {
       client.end();
     } catch {
@@ -107,21 +143,60 @@ export function execCommand(
   client: Ssh2Client,
   command: string,
   timeoutMs = 30000,
+  signal?: AbortSignal,
 ): Promise<ExecResult> {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new Error('__SCAN_CANCELLED__'));
+      return;
+    }
+
     let finished = false;
+    let activeStream: { close?: () => void; destroy?: () => void } | null = null;
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+    };
+
+    const onAbort = () => {
+      if (finished) return;
+      finished = true;
+      cleanup();
+      try {
+        activeStream?.destroy?.();
+        activeStream?.close?.();
+      } catch {
+        // Ignore stream close errors
+      }
+      reject(new Error('__SCAN_CANCELLED__'));
+    };
+
     const timer = setTimeout(() => {
       if (finished) return;
       finished = true;
+      cleanup();
       reject(new Error(`SSH command timed out after ${timeoutMs}ms`));
     }, timeoutMs);
 
+    signal?.addEventListener('abort', onAbort, { once: true });
+
     client.exec(command, (err, stream) => {
       if (err) {
-        clearTimeout(timer);
+        cleanup();
         if (!finished) {
           finished = true;
-          reject(err);
+          reject(signal?.aborted ? new Error('__SCAN_CANCELLED__') : err);
+        }
+        return;
+      }
+
+      activeStream = stream;
+      if (finished) {
+        try {
+          stream.destroy();
+        } catch {
+          // Ignore
         }
         return;
       }
@@ -138,7 +213,7 @@ export function execCommand(
       });
 
       stream.on('close', (code: number | null) => {
-        clearTimeout(timer);
+        cleanup();
         if (finished) return;
         finished = true;
         resolve({
@@ -149,10 +224,10 @@ export function execCommand(
       });
 
       stream.on('error', (streamErr: Error) => {
-        clearTimeout(timer);
+        cleanup();
         if (finished) return;
         finished = true;
-        reject(streamErr);
+        reject(signal?.aborted ? new Error('__SCAN_CANCELLED__') : streamErr);
       });
     });
   });
@@ -171,26 +246,57 @@ export async function downloadRemoteFile(
   client: Ssh2Client,
   remotePath: string,
   localPath: string,
+  signal?: AbortSignal,
 ): Promise<boolean> {
+  if (signal?.aborted) {
+    throw new Error('__SCAN_CANCELLED__');
+  }
   fs.mkdirSync(path.dirname(localPath), { recursive: true });
 
   try {
     const sftp = await openSftp(client);
     await new Promise<void>((resolve, reject) => {
-      sftp.fastGet(remotePath, localPath, (err) => {
+      if (signal?.aborted) {
         sftp.end();
+        reject(new Error('__SCAN_CANCELLED__'));
+        return;
+      }
+      const onAbort = () => {
+        try {
+          sftp.end();
+        } catch {
+          // Ignore
+        }
+        reject(new Error('__SCAN_CANCELLED__'));
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
+
+      sftp.fastGet(remotePath, localPath, (err) => {
+        signal?.removeEventListener('abort', onAbort);
+        try {
+          sftp.end();
+        } catch {
+          // Ignore
+        }
         if (err) reject(err);
         else resolve();
       });
     });
     return true;
-  } catch {
+  } catch (err) {
+    if (
+      signal?.aborted ||
+      (err instanceof Error && err.message === '__SCAN_CANCELLED__')
+    ) {
+      throw new Error('__SCAN_CANCELLED__');
+    }
     // Fallback to cat via SSH exec when SFTP subsystem is disabled on minimal hosts
     const escaped = remotePath.replace(/'/g, `'\\''`);
     const res = await execCommand(
       client,
       `test -f '${escaped}' && cat '${escaped}'`,
       30000,
+      signal,
     );
     if (res.code !== 0) {
       return false;
@@ -205,12 +311,17 @@ export async function downloadRemoteDirectoryFiles(
   remoteDir: string,
   localDir: string,
   maxFiles = 500,
+  signal?: AbortSignal,
 ): Promise<number> {
+  if (signal?.aborted) {
+    throw new Error('__SCAN_CANCELLED__');
+  }
   const escaped = remoteDir.replace(/'/g, `'\\''`);
   const listRes = await execCommand(
     client,
     `if [ -d '${escaped}' ]; then find '${escaped}' -maxdepth 1 -type f 2>/dev/null | head -n ${maxFiles}; fi`,
     15000,
+    signal,
   );
   const files = listRes.stdout
     .split(/\r?\n/)
@@ -222,11 +333,15 @@ export async function downloadRemoteDirectoryFiles(
   fs.mkdirSync(localDir, { recursive: true });
   let downloaded = 0;
   for (const remoteFile of files) {
+    if (signal?.aborted) {
+      throw new Error('__SCAN_CANCELLED__');
+    }
     const base = path.posix.basename(remoteFile);
     const ok = await downloadRemoteFile(
       client,
       remoteFile,
       path.join(localDir, base),
+      signal,
     );
     if (ok) downloaded += 1;
   }

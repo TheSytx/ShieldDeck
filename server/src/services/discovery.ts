@@ -66,6 +66,7 @@ function buildNodeFindCommand(roots: string[]): string {
 export async function discoverServerTargets(
   serverId: number,
   getTargetsForServer: (serverId: number) => TargetDto[],
+  signal?: AbortSignal,
 ): Promise<DiscoveryResult> {
   const server = db
     .select()
@@ -88,21 +89,27 @@ export async function discoverServerTargets(
   let detectedOsVersion = server.osVersion;
   let detectedDockerAvailable = false;
 
-  await withSshClient(sshConfig, async (client) => {
-    // 1. OS Packages discovery
-    const osReleaseRes = await execCommand(
-      client,
-      'cat /etc/os-release 2>/dev/null || true',
-    );
-    const parsedOs = parseOsRelease(osReleaseRes.stdout);
-    detectedOsName = parsedOs.osName ?? detectedOsName;
-    detectedOsId = parsedOs.osId ?? detectedOsId;
-    detectedOsVersion = parsedOs.osVersion ?? detectedOsVersion;
+  await withSshClient(
+    sshConfig,
+    async (client) => {
+      // 1. OS Packages discovery
+      const osReleaseRes = await execCommand(
+        client,
+        'cat /etc/os-release 2>/dev/null || true',
+        30000,
+        signal,
+      );
+      const parsedOs = parseOsRelease(osReleaseRes.stdout);
+      detectedOsName = parsedOs.osName ?? detectedOsName;
+      detectedOsId = parsedOs.osId ?? detectedOsId;
+      detectedOsVersion = parsedOs.osVersion ?? detectedOsVersion;
 
-    const pkgDbCheck = await execCommand(
-      client,
-      `if [ -f /var/lib/dpkg/status ]; then echo "dpkg:/var/lib/dpkg/status"; elif [ -f /lib/apk/db/installed ]; then echo "apk:/lib/apk/db/installed"; elif [ -f /var/lib/rpm/rpmdb.sqlite ]; then echo "rpm:/var/lib/rpm/rpmdb.sqlite"; elif [ -f /var/lib/rpm/Packages ]; then echo "rpm:/var/lib/rpm/Packages"; elif [ -f /var/lib/rpm/Packages.db ]; then echo "rpm:/var/lib/rpm/Packages.db"; fi`,
-    );
+      const pkgDbCheck = await execCommand(
+        client,
+        `if [ -f /var/lib/dpkg/status ]; then echo "dpkg:/var/lib/dpkg/status"; elif [ -f /lib/apk/db/installed ]; then echo "apk:/lib/apk/db/installed"; elif [ -f /var/lib/rpm/rpmdb.sqlite ]; then echo "rpm:/var/lib/rpm/rpmdb.sqlite"; elif [ -f /var/lib/rpm/Packages ]; then echo "rpm:/var/lib/rpm/Packages"; elif [ -f /var/lib/rpm/Packages.db ]; then echo "rpm:/var/lib/rpm/Packages.db"; fi`,
+        30000,
+        signal,
+      );
 
     const pkgDb = pkgDbCheck.stdout.trim();
     if (
@@ -134,6 +141,7 @@ export async function discoverServerTargets(
       client,
       `command -v docker >/dev/null 2>&1 && docker ps --format '{{.Names}}\t{{.Image}}\t{{.ID}}' 2>&1 || echo "__NO_DOCKER__"`,
       15000,
+      signal,
     );
 
     const dockerOutput = dockerRes.stdout.trim();
@@ -197,7 +205,12 @@ export async function discoverServerTargets(
     const roots = sanitizeScanRoots(
       server.scanRoots || '/srv,/opt,/home,/root,/var/www',
     );
-    const homeRes = await execCommand(client, 'printf "%s" "$HOME"', 10000);
+    const homeRes = await execCommand(
+      client,
+      'printf "%s" "$HOME"',
+      10000,
+      signal,
+    );
     const remoteHome = homeRes.stdout.trim();
     if (
       remoteHome.startsWith('/') &&
@@ -222,6 +235,7 @@ export async function discoverServerTargets(
         client,
         buildNodeFindCommand(roots),
         30000,
+        signal,
       );
 
       const byDir = new Map<string, string>();
@@ -253,7 +267,9 @@ export async function discoverServerTargets(
         nodejsFound += 1;
       }
     }
-  });
+    },
+    signal,
+  );
 
   const now = new Date().toISOString();
 

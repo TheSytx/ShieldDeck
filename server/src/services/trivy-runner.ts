@@ -70,12 +70,20 @@ interface RawTrivyReport {
   }>;
 }
 
+export const SCAN_CANCELLED_MESSAGE = '__SCAN_CANCELLED__';
+
 function runProcess(
   command: string,
   args: string[],
   timeoutMs = 10 * 60 * 1000,
+  signal?: AbortSignal,
 ): Promise<{ stdout: string; stderr: string; code: number }> {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new Error(SCAN_CANCELLED_MESSAGE));
+      return;
+    }
+
     const child = spawn(command, args, {
       stdio: ['ignore', 'pipe', 'pipe'],
       env: {
@@ -89,25 +97,59 @@ function runProcess(
     const stderrChunks: Buffer[] = [];
     let settled = false;
 
+    const cleanup = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+    };
+
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        // Ignore if already exited
+      }
+      const forceKill = setTimeout(() => {
+        try {
+          if (child.exitCode === null && child.signalCode === null) {
+            child.kill('SIGKILL');
+          }
+        } catch {
+          // Ignore if already exited
+        }
+      }, 2000);
+      forceKill.unref();
+      reject(new Error(SCAN_CANCELLED_MESSAGE));
+    };
+
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
-      child.kill('SIGKILL');
+      cleanup();
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // Ignore if already exited
+      }
       reject(new Error(`Trivy timed out after ${Math.round(timeoutMs / 1000)}s`));
     }, timeoutMs);
+
+    signal?.addEventListener('abort', onAbort, { once: true });
 
     child.stdout.on('data', (chunk: Buffer) => stdoutChunks.push(chunk));
     child.stderr.on('data', (chunk: Buffer) => stderrChunks.push(chunk));
 
     child.on('error', (err) => {
-      clearTimeout(timer);
+      cleanup();
       if (settled) return;
       settled = true;
       reject(err);
     });
 
     child.on('close', (code) => {
-      clearTimeout(timer);
+      cleanup();
       if (settled) return;
       settled = true;
       resolve({
@@ -170,7 +212,11 @@ function getDbMetadataTimestamp(): number | null {
 export async function ensureTrivyDbFresh(
   onLog?: (line: string) => void,
   force = false,
+  signal?: AbortSignal,
 ): Promise<void> {
+  if (signal?.aborted) {
+    throw new Error(SCAN_CANCELLED_MESSAGE);
+  }
   const dbFile = path.join(env.trivyCacheDir, 'db', 'trivy.db');
   const lastUpdatedMs = getDbMetadataTimestamp();
   const dbExists = fs.existsSync(dbFile);
@@ -197,6 +243,7 @@ export async function ensureTrivyDbFresh(
       env.trivyCacheDir,
     ],
     5 * 60 * 1000,
+    signal,
   );
 
   if (res.code !== 0) {
@@ -304,16 +351,22 @@ const COMMON_SCAN_FLAGS = [
 export async function runTrivyRootfs(
   rootfsDir: string,
   onLog?: (line: string) => void,
+  signal?: AbortSignal,
 ): Promise<TrivyScanOutcome> {
   onLog?.(`[trivy] Running rootfs scan on staged OS metadata...`);
-  const res = await runProcess(env.trivyBin, [
-    'rootfs',
-    ...COMMON_SCAN_FLAGS,
-    '--list-all-pkgs',
-    '--cache-dir',
-    env.trivyCacheDir,
-    rootfsDir,
-  ]);
+  const res = await runProcess(
+    env.trivyBin,
+    [
+      'rootfs',
+      ...COMMON_SCAN_FLAGS,
+      '--list-all-pkgs',
+      '--cache-dir',
+      env.trivyCacheDir,
+      rootfsDir,
+    ],
+    10 * 60 * 1000,
+    signal,
+  );
 
   if (res.code !== 0) {
     const detail = (res.stderr || res.stdout).trim();
@@ -348,16 +401,22 @@ export async function runTrivyRootfs(
 export async function runTrivyFs(
   fsDir: string,
   onLog?: (line: string) => void,
+  signal?: AbortSignal,
 ): Promise<TrivyScanOutcome> {
   onLog?.(`[trivy] Running fs scan on staged Node.js lockfile...`);
-  const res = await runProcess(env.trivyBin, [
-    'fs',
-    ...COMMON_SCAN_FLAGS,
-    '--list-all-pkgs',
-    '--cache-dir',
-    env.trivyCacheDir,
-    fsDir,
-  ]);
+  const res = await runProcess(
+    env.trivyBin,
+    [
+      'fs',
+      ...COMMON_SCAN_FLAGS,
+      '--list-all-pkgs',
+      '--cache-dir',
+      env.trivyCacheDir,
+      fsDir,
+    ],
+    10 * 60 * 1000,
+    signal,
+  );
 
   if (res.code !== 0) {
     const detail = (res.stderr || res.stdout).trim();
@@ -392,15 +451,21 @@ function isLocalOrUnreachableImageError(stderr: string): boolean {
 export async function runTrivyImage(
   imageRef: string,
   onLog?: (line: string) => void,
+  signal?: AbortSignal,
 ): Promise<TrivyScanOutcome> {
   onLog?.(`[trivy] Scanning Docker image ${imageRef}...`);
-  const res = await runProcess(env.trivyBin, [
-    'image',
-    ...COMMON_SCAN_FLAGS,
-    '--cache-dir',
-    env.trivyCacheDir,
-    imageRef,
-  ]);
+  const res = await runProcess(
+    env.trivyBin,
+    [
+      'image',
+      ...COMMON_SCAN_FLAGS,
+      '--cache-dir',
+      env.trivyCacheDir,
+      imageRef,
+    ],
+    10 * 60 * 1000,
+    signal,
+  );
 
   if (res.code !== 0) {
     const detail = (res.stderr || res.stdout).trim();

@@ -12,6 +12,7 @@ import { ScanLogViewer } from '@/components/scan-log-viewer';
 import { ScanStatusBadge } from '@/components/severity-badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
+import { Spinner } from '@/components/ui/spinner';
 import { useToast } from '@/components/ui/toast';
 import { api } from '@/lib/api';
 import { subscribeScanLogs } from '@/lib/sse-client';
@@ -60,7 +61,16 @@ export function ScanDetailPage() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['scan', scanId] });
       queryClient.invalidateQueries({ queryKey: ['scans'] });
-      toast({ variant: 'info', title: 'Cancellation requested' });
+      queryClient.invalidateQueries({ queryKey: ['queue-status'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+      toast({ variant: 'info', title: 'Scan cancellation requested' });
+    },
+    onError: (err) => {
+      toast({
+        variant: 'error',
+        title: 'Failed to cancel scan',
+        description: err instanceof Error ? err.message : 'Request failed',
+      });
     },
   });
 
@@ -117,8 +127,12 @@ export function ScanDetailPage() {
               onClick={() => cancelMutation.mutate()}
               disabled={cancelMutation.isPending}
             >
-              <StopCircle className="h-3.5 w-3.5" />
-              Cancel Scan
+              {cancelMutation.isPending ? (
+                <Spinner className="h-3.5 w-3.5" />
+              ) : (
+                <StopCircle className="h-3.5 w-3.5" />
+              )}
+              {cancelMutation.isPending ? 'Cancelling...' : 'Cancel Scan'}
             </Button>
           ) : (
             <Button variant="secondary" asChild>

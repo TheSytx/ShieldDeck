@@ -49,9 +49,20 @@ export function ScansPage() {
     mutationFn: (id: number) => api.scans.cancel(id),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['scans'] });
-      toast({ variant: 'info', title: 'Cancellation requested' });
+      queryClient.invalidateQueries({ queryKey: ['queue-status'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+      toast({ variant: 'info', title: 'Scan cancellation requested' });
+    },
+    onError: (err) => {
+      toast({
+        variant: 'error',
+        title: 'Failed to cancel scan',
+        description: err instanceof Error ? err.message : 'Request failed',
+      });
     },
   });
+
+  const cancellingId = cancelMutation.isPending ? cancelMutation.variables : null;
 
   const deleteMutation = useMutation({
     mutationFn: (id: number) => api.scans.remove(id),
@@ -256,21 +267,26 @@ export function ScansPage() {
                             <Button
                               size="icon-sm"
                               variant="ghost"
-                              className="h-7 w-7"
+                              className="h-7 w-7 border border-transparent text-red-400 hover:border-red-500/40 hover:bg-red-500/15 hover:text-red-300"
                               title="Cancel scan"
+                              disabled={cancellingId === scan.id}
                               onClick={() => cancelMutation.mutate(scan.id)}
                             >
-                              <StopCircle className="h-3.5 w-3.5 text-red-400" />
+                              {cancellingId === scan.id ? (
+                                <Spinner className="h-3.5 w-3.5 text-red-400" />
+                              ) : (
+                                <StopCircle className="h-3.5 w-3.5" />
+                              )}
                             </Button>
                           ) : (
                             <Button
                               size="icon-sm"
                               variant="ghost"
-                              className="h-7 w-7"
+                              className="h-7 w-7 border border-transparent text-zinc-500 hover:border-red-500/30 hover:bg-red-500/10 hover:text-red-400"
                               title="Delete scan"
                               onClick={() => setScanToDelete(scan)}
                             >
-                              <Trash2 className="h-3.5 w-3.5 text-zinc-500 hover:text-red-400" />
+                              <Trash2 className="h-3.5 w-3.5" />
                             </Button>
                           )}
                         </div>
