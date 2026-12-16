@@ -26,7 +26,15 @@ export interface SeverityCounts {
   low: number;
   unknown: number;
   fixable: number;
+  kev: number;
   total: number;
+}
+
+export interface AffectedPackage {
+  pkgName: string;
+  installedVersion: string;
+  fixedVersion: string | null;
+  pkgPath?: string | null;
 }
 
 export interface ServerDto {
@@ -41,6 +49,10 @@ export interface ServerDto {
   osName: string | null;
   osId: string | null;
   osVersion: string | null;
+  activeKernel: string | null;
+  unusedKernels: string[];
+  rebootRequired: boolean;
+  rebootRequiredPkgs: string[];
   dockerAvailable: boolean;
   scheduleEnabled: boolean;
   scheduleCron: string | null;
@@ -53,6 +65,7 @@ export interface ServerDto {
   updatedAt: string;
   targetCount: number;
   pinnedTargetCount: number;
+  updatesAvailableCount: number;
   counts: SeverityCounts;
 }
 
@@ -65,6 +78,8 @@ export interface SshTestResult {
   kernel: string | null;
   dockerAvailable: boolean;
   dockerVersion: string | null;
+  rebootRequired: boolean;
+  rebootRequiredPkgs: string[];
   message: string;
 }
 
@@ -94,9 +109,43 @@ export interface TargetDto {
   lastScanStatus: TargetScanStatus | null;
   lastScanError: string | null;
   lastScannedAt: string | null;
+  localDigest: string | null;
+  remoteDigest: string | null;
+  updateAvailable: boolean | null;
+  updateCheckedAt: string | null;
+  composeWorkDir: string | null;
+  composeService: string | null;
+  imageArch: string | null;
   createdAt: string;
   updatedAt: string;
   counts: SeverityCounts;
+}
+
+export interface DockerUpdateCheckSummary {
+  checked: number;
+  updatesAvailable: number;
+  upToDate: number;
+  skippedLocal: number;
+  errors: number;
+  checkedAt: string;
+}
+
+export interface RegistryCredentialDto {
+  id: number;
+  name: string;
+  registry: string;
+  username: string;
+  hasSecret: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RegistryTestResult {
+  ok: boolean;
+  registry: string;
+  status: number | null;
+  latencyMs: number;
+  message: string;
 }
 
 export interface DiscoveryResult {
@@ -169,6 +218,11 @@ export interface VulnerabilityDto {
   targetName: string;
   targetIdentifier: string;
   targetMetadata: TargetMetadata;
+  targetComposeWorkDir: string | null;
+  targetComposeService: string | null;
+  targetUpdateAvailable: boolean | null;
+  targetLocalDigest: string | null;
+  targetRemoteDigest: string | null;
   lastScanId: number | null;
   layer: TargetLayer;
   cveId: string;
@@ -176,7 +230,11 @@ export interface VulnerabilityDto {
   pkgPath: string | null;
   installedVersion: string;
   fixedVersion: string | null;
+  affectedPackages: AffectedPackage[];
   isFixable: boolean;
+  isKev: boolean;
+  kevDueDate: string | null;
+  knownRansomware: boolean;
   severity: SeverityLevel;
   cvssScore: number | null;
   cvssVector: string | null;
@@ -198,6 +256,7 @@ export interface VulnerabilityListResponse {
   page: number;
   pageSize: number;
   summary: SeverityCounts;
+  ignoredCount: number;
   completedScans: number;
 }
 
@@ -213,6 +272,7 @@ export interface DashboardResponse {
     };
     scansTotal: number;
     counts: SeverityCounts;
+    kevCount: number;
     ignoredCount: number;
   };
   queue: QueueStatusDto;
@@ -223,6 +283,10 @@ export interface DashboardResponse {
     name: string;
     host: string;
     osName: string | null;
+    activeKernel: string | null;
+    unusedKernels: string[];
+    rebootRequired: boolean;
+    rebootRequiredPkgs: string[];
     connectionStatus: ServerConnectionStatus;
     lastScannedAt: string | null;
     pinnedTargets: number;
@@ -297,9 +361,12 @@ export interface NotificationChannelDto {
 export interface SettingsDto {
   globalScheduleEnabled: boolean;
   globalScheduleCron: string;
+  ignoreUnfixedCves: boolean;
   trivyDbUpdatedAt: string | null;
   trivyVersion: string | null;
   trivyCacheDir: string;
+  cisaKevUpdatedAt: string | null;
+  cisaKevCount: number;
   retentionDays: number;
 }
 

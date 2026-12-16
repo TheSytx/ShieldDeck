@@ -9,6 +9,7 @@ import {
   setSetting,
 } from '../lib/settings-store.js';
 import { HttpError } from '../middleware/error-handler.js';
+import { cisaKevService } from '../services/cisa-kev.js';
 import { DEFAULT_GLOBAL_CRON, scheduleManager } from '../services/scheduler.js';
 import { ensureTrivyDbFresh, getTrivyVersion } from '../services/trivy-runner.js';
 
@@ -17,17 +18,22 @@ export const settingsRouter = Router();
 const updateSettingsSchema = z.object({
   globalScheduleEnabled: z.boolean().optional(),
   globalScheduleCron: z.string().trim().optional(),
+  ignoreUnfixedCves: z.boolean().optional(),
   retentionDays: z.coerce.number().int().min(7).max(365).optional(),
 });
 
 async function buildSettingsDto(): Promise<SettingsDto> {
+  const kevStatus = cisaKevService.getStatus();
   return {
     globalScheduleEnabled: getBooleanSetting('global_schedule_enabled', false),
     globalScheduleCron:
       getSetting('global_schedule_cron') || DEFAULT_GLOBAL_CRON,
+    ignoreUnfixedCves: getBooleanSetting('ignore_unfixed_cves', true),
     trivyDbUpdatedAt: getSetting('trivy_db_updated_at'),
     trivyVersion: await getTrivyVersion(),
     trivyCacheDir: env.trivyCacheDir,
+    cisaKevUpdatedAt: kevStatus.updatedAt,
+    cisaKevCount: kevStatus.count,
     retentionDays: getNumberSetting('retention_days', 90),
   };
 }
@@ -55,6 +61,13 @@ settingsRouter.put('/', async (req, res, next) => {
       setSetting(
         'global_schedule_enabled',
         parsed.globalScheduleEnabled ? 'true' : 'false',
+      );
+    }
+
+    if (parsed.ignoreUnfixedCves !== undefined) {
+      setSetting(
+        'ignore_unfixed_cves',
+        parsed.ignoreUnfixedCves ? 'true' : 'false',
       );
     }
 

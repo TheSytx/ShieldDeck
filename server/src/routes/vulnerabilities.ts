@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm';
+import { and, eq, inArray, type SQL } from 'drizzle-orm';
 import { Router } from 'express';
 import { z } from 'zod';
 import {
@@ -7,11 +7,11 @@ import {
   type SeverityLevel,
   type TargetLayer,
   type VulnerabilityDto,
+  type VulnerabilityIgnoreDto,
   type VulnerabilityListResponse,
 } from '@shielddeck/shared';
-import { db } from '../db/index.js';
+import { db, sqlite } from '../db/index.js';
 import {
-  scans,
   servers,
   targets,
   vulnerabilities,
@@ -23,6 +23,8 @@ import {
   emptySeverityCounts,
   listAllIgnoreRules,
   matchIgnoreRule,
+  parseAffectedPackages,
+  parseStringArray,
   parseTargetMetadata,
 } from '../services/queries.js';
 
@@ -37,15 +39,13 @@ const createIgnoreSchema = z.object({
   reason: z.string().trim().min(3, 'Please provide a brief reason').max(500),
 });
 
-function parseRefs(raw: string): string[] {
-  try {
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed)
-      ? parsed.filter((x): x is string => typeof x === 'string')
-      : [];
-  } catch {
-    return [];
-  }
+function countCompletedScans(): number {
+  const row = sqlite
+    .prepare(
+      "SELECT COUNT(*) AS cnt FROM scans WHERE status IN ('completed', 'completed_with_warnings')",
+    )
+    .get() as { cnt: number } | undefined;
+  return row?.cnt ?? 0;
 }
 
 vulnerabilitiesRouter.get('/', (req, res) => {
@@ -56,52 +56,115 @@ vulnerabilitiesRouter.get('/', (req, res) => {
   const targetIdParam = req.query.targetId ? Number(req.query.targetId) : null;
   const layerParam = String(req.query.layer ?? 'all').toLowerCase();
   const severityParam = String(req.query.severity ?? 'all').toUpperCase();
-  const fixableOnly = req.query.fixableOnly !== 'false';
-  const showIgnored = req.query.showIgnored === 'true';
   const statusParam = String(req.query.status ?? 'open').toLowerCase();
+  const ignoredOnly =
+    req.query.ignoredOnly === 'true' ||
+    req.query.showIgnored === 'true' ||
+    statusParam === 'ignored';
+  const fixableOnly = ignoredOnly ? false : req.query.fixableOnly !== 'false';
+  const kevOnly = req.query.kevOnly === 'true';
   const sortBy = String(req.query.sortBy ?? 'severity');
   const page = Math.max(1, Number(req.query.page ?? 1));
   const pageSize = Math.min(200, Math.max(10, Number(req.query.pageSize ?? 50)));
 
-  const serverRows = db.select().from(servers).all();
-  const targetRows = db.select().from(targets).all();
+  const serverRows = db
+    .select({
+      id: servers.id,
+      name: servers.name,
+      osId: servers.osId,
+    })
+    .from(servers)
+    .all();
+  const targetRows = db
+    .select({
+      id: targets.id,
+      name: targets.name,
+      identifier: targets.identifier,
+      metadataJson: targets.metadataJson,
+      composeWorkDir: targets.composeWorkDir,
+      composeService: targets.composeService,
+      updateAvailable: targets.updateAvailable,
+      localDigest: targets.localDigest,
+      remoteDigest: targets.remoteDigest,
+    })
+    .from(targets)
+    .all();
   const serverMap = new Map(serverRows.map((s) => [s.id, s]));
   const targetMap = new Map(targetRows.map((t) => [t.id, t]));
   const ignores = listAllIgnoreRules();
 
+  // Push indexed predicates directly into SQLite
+  const conditions: SQL[] = [];
+  if (statusParam !== 'all') {
+    conditions.push(
+      eq(vulnerabilities.status, statusParam === 'fixed' ? 'fixed' : 'open'),
+    );
+  }
+  if (serverIdParam && Number.isFinite(serverIdParam)) {
+    conditions.push(eq(vulnerabilities.serverId, serverIdParam));
+  }
+  if (targetIdParam && Number.isFinite(targetIdParam)) {
+    conditions.push(eq(vulnerabilities.targetId, targetIdParam));
+  }
+  if (layerParam !== 'all') {
+    conditions.push(eq(vulnerabilities.layer, layerParam));
+  }
+  if (kevOnly) {
+    conditions.push(eq(vulnerabilities.isKev, true));
+  }
+  // When not in ignoredOnly mode and there are no ignore rules at all, push fixableOnly to SQLite
+  const pushedFixableToSql = fixableOnly && ignores.length === 0;
+  if (pushedFixableToSql) {
+    conditions.push(eq(vulnerabilities.isFixable, true));
+  }
+
+  // Lightweight projection: never load large description/references blobs before pagination
+  const baseQuery = db
+    .select({
+      id: vulnerabilities.id,
+      serverId: vulnerabilities.serverId,
+      targetId: vulnerabilities.targetId,
+      cveId: vulnerabilities.cveId,
+      pkgName: vulnerabilities.pkgName,
+      affectedPackagesJson: vulnerabilities.affectedPackagesJson,
+      title: vulnerabilities.title,
+      severity: vulnerabilities.severity,
+      isFixable: vulnerabilities.isFixable,
+      isKev: vulnerabilities.isKev,
+      cvssScore: vulnerabilities.cvssScore,
+      firstSeenAt: vulnerabilities.firstSeenAt,
+    })
+    .from(vulnerabilities);
+
   const rawRows =
-    statusParam === 'all'
-      ? db.select().from(vulnerabilities).all()
-      : db
-          .select()
-          .from(vulnerabilities)
-          .where(eq(vulnerabilities.status, statusParam === 'fixed' ? 'fixed' : 'open'))
-          .all();
+    conditions.length > 0
+      ? baseQuery.where(and(...conditions)).all()
+      : baseQuery.all();
 
   const summary = emptySeverityCounts();
-  const filtered: VulnerabilityDto[] = [];
+  let ignoredCount = 0;
+  const matched: Array<{
+    id: number;
+    cveId: string;
+    pkgName: string;
+    severity: SeverityLevel;
+    isKev: boolean;
+    cvssScore: number | null;
+    firstSeenAt: string;
+    ignore: VulnerabilityIgnoreDto | null;
+  }> = [];
 
   for (const row of rawRows) {
-    if (serverIdParam && row.serverId !== serverIdParam) continue;
-    if (targetIdParam && row.targetId !== targetIdParam) continue;
-    if (layerParam !== 'all' && row.layer !== layerParam) continue;
-    if (fixableOnly && !row.isFixable) continue;
-
-    const ignore = matchIgnoreRule(row, ignores);
-    if (!showIgnored && ignore) continue;
-
-    const srv = serverMap.get(row.serverId);
-    const tgt = targetMap.get(row.targetId);
-    const serverName = srv?.name ?? `Server #${row.serverId}`;
-    const targetName = tgt?.name ?? `Target #${row.targetId}`;
-
     if (search) {
+      const srv = serverMap.get(row.serverId);
+      const tgt = targetMap.get(row.targetId);
       const hay = [
         row.cveId,
         row.pkgName,
+        row.affectedPackagesJson,
         row.title ?? '',
-        serverName,
-        targetName,
+        srv?.name ?? '',
+        tgt?.name ?? '',
         tgt?.identifier ?? '',
       ]
         .join(' ')
@@ -109,8 +172,20 @@ vulnerabilitiesRouter.get('/', (req, res) => {
       if (!hay.includes(search)) continue;
     }
 
+    const ignore = ignores.length > 0 ? matchIgnoreRule(row, ignores) : null;
+    if (ignore) {
+      ignoredCount += 1;
+    }
+
+    if (ignoredOnly) {
+      if (!ignore) continue;
+    } else {
+      if (ignore) continue;
+      if (fixableOnly && !pushedFixableToSql && !row.isFixable) continue;
+    }
+
     const normSev = normalizeSeverity(row.severity);
-    addToCounts(summary, normSev, row.isFixable);
+    addToCounts(summary, normSev, row.isFixable, row.isKev);
 
     if (
       severityParam !== 'ALL' &&
@@ -119,41 +194,19 @@ vulnerabilitiesRouter.get('/', (req, res) => {
       continue;
     }
 
-    filtered.push({
+    matched.push({
       id: row.id,
-      fingerprint: row.fingerprint,
-      serverId: row.serverId,
-      serverName,
-      serverOsId: srv?.osId ?? null,
-      targetId: row.targetId,
-      targetName,
-      targetIdentifier: tgt?.identifier ?? '',
-      targetMetadata: parseTargetMetadata(tgt?.metadataJson ?? null),
-      lastScanId: row.lastScanId ?? null,
-      layer: row.layer as TargetLayer,
       cveId: row.cveId,
       pkgName: row.pkgName,
-      pkgPath: row.pkgPath ?? null,
-      installedVersion: row.installedVersion,
-      fixedVersion: row.fixedVersion ?? null,
-      isFixable: row.isFixable,
       severity: normSev,
+      isKev: row.isKev,
       cvssScore: row.cvssScore ?? null,
-      cvssVector: row.cvssVector ?? null,
-      title: row.title ?? null,
-      description: row.description ?? null,
-      primaryUrl: row.primaryUrl ?? null,
-      references: parseRefs(row.referencesJson),
-      publishedDate: row.publishedDate ?? null,
-      status: row.status === 'fixed' ? 'fixed' : 'open',
       firstSeenAt: row.firstSeenAt,
-      lastSeenAt: row.lastSeenAt,
-      fixedAt: row.fixedAt ?? null,
       ignore,
     });
   }
 
-  filtered.sort((a, b) => {
+  matched.sort((a, b) => {
     if (sortBy === 'cvss') {
       return (b.cvssScore ?? -1) - (a.cvssScore ?? -1);
     }
@@ -166,7 +219,8 @@ vulnerabilitiesRouter.get('/', (req, res) => {
     if (sortBy === 'cve') {
       return b.cveId.localeCompare(a.cveId);
     }
-    // Default: severity desc -> cvss desc -> package asc
+    // Default (severity): CISA KEV first -> severity desc -> cvss desc -> package asc
+    if (a.isKev !== b.isKev) return a.isKev ? -1 : 1;
     const weightDiff = SEVERITY_WEIGHT[b.severity] - SEVERITY_WEIGHT[a.severity];
     if (weightDiff !== 0) return weightDiff;
     const scoreDiff = (b.cvssScore ?? -1) - (a.cvssScore ?? -1);
@@ -174,17 +228,82 @@ vulnerabilitiesRouter.get('/', (req, res) => {
     return a.pkgName.localeCompare(b.pkgName);
   });
 
-  const total = filtered.length;
+  const total = matched.length;
   const start = (page - 1) * pageSize;
-  const items = filtered.slice(start, start + pageSize);
+  const pageSlice = matched.slice(start, start + pageSize);
+  const pageIds = pageSlice.map((m) => m.id);
+  const pageMeta = new Map(pageSlice.map((m, idx) => [m.id, { idx, ignore: m.ignore }]));
 
-  const completedScans = db
-    .select({ id: scans.id, status: scans.status })
-    .from(scans)
-    .all()
-    .filter(
-      (s) => s.status === 'completed' || s.status === 'completed_with_warnings',
-    ).length;
+  // Hydrate full DTOs ONLY for the current page (max 200 rows)
+  const items: VulnerabilityDto[] =
+    pageIds.length === 0
+      ? []
+      : db
+          .select()
+          .from(vulnerabilities)
+          .where(inArray(vulnerabilities.id, pageIds))
+          .all()
+          .sort(
+            (a, b) =>
+              (pageMeta.get(a.id)?.idx ?? 0) - (pageMeta.get(b.id)?.idx ?? 0),
+          )
+          .map((row) => {
+            const srv = serverMap.get(row.serverId);
+            const tgt = targetMap.get(row.targetId);
+            const affectedPackages = parseAffectedPackages(
+              row.affectedPackagesJson,
+              {
+                pkgName: row.pkgName,
+                installedVersion: row.installedVersion,
+                fixedVersion: row.fixedVersion ?? null,
+                pkgPath: row.pkgPath ?? null,
+              },
+            );
+            return {
+              id: row.id,
+              fingerprint: row.fingerprint,
+              serverId: row.serverId,
+              serverName: srv?.name ?? `Server #${row.serverId}`,
+              serverOsId: srv?.osId ?? null,
+              targetId: row.targetId,
+              targetName: tgt?.name ?? `Target #${row.targetId}`,
+              targetIdentifier: tgt?.identifier ?? '',
+              targetMetadata: parseTargetMetadata(tgt?.metadataJson ?? null),
+              targetComposeWorkDir: tgt?.composeWorkDir ?? null,
+              targetComposeService: tgt?.composeService ?? null,
+              targetUpdateAvailable:
+                tgt?.updateAvailable === null || tgt?.updateAvailable === undefined
+                  ? null
+                  : Boolean(tgt.updateAvailable),
+              targetLocalDigest: tgt?.localDigest ?? null,
+              targetRemoteDigest: tgt?.remoteDigest ?? null,
+              lastScanId: row.lastScanId ?? null,
+              layer: row.layer as TargetLayer,
+              cveId: row.cveId,
+              pkgName: row.pkgName,
+              pkgPath: row.pkgPath ?? null,
+              installedVersion: row.installedVersion,
+              fixedVersion: row.fixedVersion ?? null,
+              affectedPackages,
+              isFixable: row.isFixable,
+              isKev: row.isKev,
+              kevDueDate: row.kevDueDate ?? null,
+              knownRansomware: row.knownRansomware,
+              severity: normalizeSeverity(row.severity),
+              cvssScore: row.cvssScore ?? null,
+              cvssVector: row.cvssVector ?? null,
+              title: row.title ?? null,
+              description: row.description ?? null,
+              primaryUrl: row.primaryUrl ?? null,
+              references: parseStringArray(row.referencesJson),
+              publishedDate: row.publishedDate ?? null,
+              status: row.status === 'fixed' ? 'fixed' : 'open',
+              firstSeenAt: row.firstSeenAt,
+              lastSeenAt: row.lastSeenAt,
+              fixedAt: row.fixedAt ?? null,
+              ignore: pageMeta.get(row.id)?.ignore ?? null,
+            };
+          });
 
   const response: VulnerabilityListResponse = {
     items,
@@ -192,7 +311,8 @@ vulnerabilitiesRouter.get('/', (req, res) => {
     page,
     pageSize,
     summary,
-    completedScans,
+    ignoredCount,
+    completedScans: countCompletedScans(),
   };
   res.json(response);
 });

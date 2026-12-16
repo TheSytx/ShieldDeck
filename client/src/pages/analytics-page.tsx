@@ -11,7 +11,10 @@ import {
 } from 'recharts';
 import { BarChart3, Server, ShieldAlert } from 'lucide-react';
 import { LayerBadge } from '@/components/layer-badge';
+import { KevBadge } from '@/components/severity-badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { LoadingSpinner } from '@/components/ui/loading-spinner';
+import { InfoTooltip } from '@/components/ui/tooltip';
 import { api } from '@/lib/api';
 import { cn } from '@/lib/utils';
 
@@ -51,7 +54,7 @@ export function AnalyticsPage() {
               type="button"
               onClick={() => setDays(range)}
               className={cn(
-                'h-full rounded px-3 text-xs font-medium transition-colors',
+                'h-full cursor-pointer rounded px-3 text-xs font-medium transition-colors',
                 days === range
                   ? 'bg-[#18181b] text-[#05d7a0]'
                   : 'text-zinc-400 hover:text-zinc-200',
@@ -63,48 +66,69 @@ export function AnalyticsPage() {
         </div>
       </div>
 
-      {/* Segmented Severity Distribution Bar */}
-      <Card>
-        <CardHeader>
-          <CardTitle>Open Severity Distribution</CardTitle>
-          <span className="font-mono text-xs text-zinc-400">
-            {!hasScans
-              ? 'No scan data yet'
-              : `${totalOpen} open (${breakdown?.fixable ?? 0} fixable)`}
-          </span>
-        </CardHeader>
+      {analyticsQuery.isLoading || !data ? (
+        <Card>
+          <CardContent className="p-0">
+            <LoadingSpinner
+              label="Loading security analytics..."
+              className="py-24"
+            />
+          </CardContent>
+        </Card>
+      ) : (
+        <>
+          {/* Segmented Severity Distribution Bar */}
+          <Card>
+            <CardHeader>
+              <CardTitle>Open Severity Distribution</CardTitle>
+              <div className="flex items-center gap-2">
+                {(breakdown?.kev ?? 0) > 0 && (
+                  <KevBadge count={breakdown?.kev ?? 0} />
+                )}
+                <span className="font-mono text-xs text-zinc-400">
+                  {!hasScans
+                    ? 'No scan data yet'
+                    : `${totalOpen} open (${breakdown?.fixable ?? 0} fixable)`}
+                </span>
+              </div>
+            </CardHeader>
         <CardContent className="space-y-4">
           <div className="flex h-3 w-full overflow-hidden rounded-full bg-[#18181b]">
             {!hasScans ? null : totalOpen === 0 ? (
               <div className="h-full w-full bg-[#10b981]" />
             ) : (
               <>
-                <div
-                  style={{ width: `${pct(breakdown?.critical ?? 0)}%` }}
-                  className="bg-[#ef4444]"
-                  title={`Critical: ${breakdown?.critical ?? 0}`}
-                />
-                <div
-                  style={{ width: `${pct(breakdown?.high ?? 0)}%` }}
-                  className="bg-[#f97316]"
-                  title={`High: ${breakdown?.high ?? 0}`}
-                />
-                <div
-                  style={{ width: `${pct(breakdown?.medium ?? 0)}%` }}
-                  className="bg-[#f59e0b]"
-                  title={`Medium: ${breakdown?.medium ?? 0}`}
-                />
-                <div
-                  style={{ width: `${pct(breakdown?.low ?? 0)}%` }}
-                  className="bg-[#71717a]"
-                  title={`Low: ${breakdown?.low ?? 0}`}
-                />
-                {(breakdown?.unknown ?? 0) > 0 && (
+                <InfoTooltip content={`Critical: ${breakdown?.critical ?? 0}`}>
                   <div
-                    style={{ width: `${pct(breakdown?.unknown ?? 0)}%` }}
-                    className="bg-zinc-600"
-                    title={`Unknown: ${breakdown?.unknown ?? 0}`}
+                    style={{ width: `${pct(breakdown?.critical ?? 0)}%` }}
+                    className="bg-[#ef4444]"
                   />
+                </InfoTooltip>
+                <InfoTooltip content={`High: ${breakdown?.high ?? 0}`}>
+                  <div
+                    style={{ width: `${pct(breakdown?.high ?? 0)}%` }}
+                    className="bg-[#f97316]"
+                  />
+                </InfoTooltip>
+                <InfoTooltip content={`Medium: ${breakdown?.medium ?? 0}`}>
+                  <div
+                    style={{ width: `${pct(breakdown?.medium ?? 0)}%` }}
+                    className="bg-[#f59e0b]"
+                  />
+                </InfoTooltip>
+                <InfoTooltip content={`Low: ${breakdown?.low ?? 0}`}>
+                  <div
+                    style={{ width: `${pct(breakdown?.low ?? 0)}%` }}
+                    className="bg-[#71717a]"
+                  />
+                </InfoTooltip>
+                {(breakdown?.unknown ?? 0) > 0 && (
+                  <InfoTooltip content={`Unknown: ${breakdown?.unknown ?? 0}`}>
+                    <div
+                      style={{ width: `${pct(breakdown?.unknown ?? 0)}%` }}
+                      className="bg-zinc-600"
+                    />
+                  </InfoTooltip>
                 )}
               </>
             )}
@@ -399,6 +423,8 @@ export function AnalyticsPage() {
           </div>
         </Card>
       </div>
+        </>
+      )}
     </div>
   );
 }

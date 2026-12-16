@@ -12,6 +12,7 @@ import { ScanLogViewer } from '@/components/scan-log-viewer';
 import { ScanStatusBadge } from '@/components/severity-badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
+import { LoadingSpinner } from '@/components/ui/loading-spinner';
 import { Spinner } from '@/components/ui/spinner';
 import { useToast } from '@/components/ui/toast';
 import { api } from '@/lib/api';
@@ -76,10 +77,11 @@ export function ScanDetailPage() {
 
   if (scanQuery.isLoading) {
     return (
-      <div className="space-y-4">
-        <div className="h-24 animate-pulse rounded-lg border border-[#222226] bg-[#111113]" />
-        <div className="h-80 animate-pulse rounded-lg border border-[#222226] bg-[#111113]" />
-      </div>
+      <Card>
+        <CardContent className="p-0">
+          <LoadingSpinner label="Loading scan details..." className="py-24" />
+        </CardContent>
+      </Card>
     );
   }
 

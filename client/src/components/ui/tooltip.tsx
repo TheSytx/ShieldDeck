@@ -15,7 +15,7 @@ export const TooltipContent = React.forwardRef<
       ref={ref}
       sideOffset={sideOffset}
       className={cn(
-        'z-50 rounded-md border border-[#222226] bg-[#111113] px-2.5 py-1 text-xs text-zinc-200 shadow-xl shadow-black/70',
+        'shielddeck-tooltip z-50 max-w-[280px] rounded-md border border-[#222226] bg-[#141417] px-2.5 py-1.5 text-xs leading-relaxed text-zinc-200 shadow-xl shadow-black/80',
         className,
       )}
       {...props}
@@ -23,3 +23,29 @@ export const TooltipContent = React.forwardRef<
   </TooltipPrimitive.Portal>
 ));
 TooltipContent.displayName = TooltipPrimitive.Content.displayName;
+
+interface InfoTooltipProps {
+  content: React.ReactNode;
+  children: React.ReactNode;
+  side?: 'top' | 'right' | 'bottom' | 'left';
+  align?: 'start' | 'center' | 'end';
+  className?: string;
+}
+
+export function InfoTooltip({
+  content,
+  children,
+  side = 'top',
+  align = 'center',
+  className,
+}: InfoTooltipProps) {
+  if (!content) return <>{children}</>;
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>{children}</TooltipTrigger>
+      <TooltipContent side={side} align={align} className={className}>
+        {content}
+      </TooltipContent>
+    </Tooltip>
+  );
+}

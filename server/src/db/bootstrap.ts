@@ -1,5 +1,18 @@
 import { sqlite } from './index.js';
 
+function ensureColumn(
+  table: string,
+  column: string,
+  definition: string,
+): void {
+  const cols = sqlite.prepare(`PRAGMA table_info(${table})`).all() as Array<{
+    name: string;
+  }>;
+  if (!cols.some((c) => c.name === column)) {
+    sqlite.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  }
+}
+
 export function bootstrapDatabase(): void {
   sqlite.exec(`
     CREATE TABLE IF NOT EXISTS users (
@@ -30,6 +43,10 @@ export function bootstrapDatabase(): void {
       os_name TEXT,
       os_id TEXT,
       os_version TEXT,
+      active_kernel TEXT,
+      unused_kernels_json TEXT NOT NULL DEFAULT '[]',
+      reboot_required INTEGER NOT NULL DEFAULT 0,
+      reboot_required_pkgs_json TEXT NOT NULL DEFAULT '[]',
       docker_available INTEGER NOT NULL DEFAULT 0,
       schedule_enabled INTEGER NOT NULL DEFAULT 0,
       schedule_cron TEXT,
@@ -54,6 +71,13 @@ export function bootstrapDatabase(): void {
       last_scan_status TEXT,
       last_scan_error TEXT,
       last_scanned_at TEXT,
+      local_digest TEXT,
+      remote_digest TEXT,
+      update_available INTEGER,
+      update_checked_at TEXT,
+      compose_work_dir TEXT,
+      compose_service TEXT,
+      image_arch TEXT,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
@@ -103,7 +127,11 @@ export function bootstrapDatabase(): void {
       pkg_path TEXT,
       installed_version TEXT NOT NULL,
       fixed_version TEXT,
+      affected_packages_json TEXT NOT NULL DEFAULT '[]',
       is_fixable INTEGER NOT NULL DEFAULT 0,
+      is_kev INTEGER NOT NULL DEFAULT 0,
+      kev_due_date TEXT,
+      known_ransomware INTEGER NOT NULL DEFAULT 0,
       severity TEXT NOT NULL,
       cvss_score REAL,
       cvss_vector TEXT,
@@ -172,6 +200,67 @@ export function bootstrapDatabase(): void {
       value TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS registry_credentials (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      registry TEXT NOT NULL UNIQUE,
+      username TEXT NOT NULL,
+      secret_encrypted TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_registry_credentials_registry
+      ON registry_credentials(registry);
+  `);
+
+  // Safe additive column migrations for existing SQLite databases
+  ensureColumn('servers', 'active_kernel', 'TEXT');
+  ensureColumn('servers', 'unused_kernels_json', "TEXT NOT NULL DEFAULT '[]'");
+  ensureColumn('servers', 'reboot_required', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(
+    'servers',
+    'reboot_required_pkgs_json',
+    "TEXT NOT NULL DEFAULT '[]'",
+  );
+  ensureColumn('targets', 'local_digest', 'TEXT');
+  ensureColumn('targets', 'remote_digest', 'TEXT');
+  ensureColumn('targets', 'update_available', 'INTEGER');
+  ensureColumn('targets', 'update_checked_at', 'TEXT');
+  ensureColumn('targets', 'compose_work_dir', 'TEXT');
+  ensureColumn('targets', 'compose_service', 'TEXT');
+  ensureColumn('targets', 'image_arch', 'TEXT');
+  ensureColumn(
+    'vulnerabilities',
+    'affected_packages_json',
+    "TEXT NOT NULL DEFAULT '[]'",
+  );
+  ensureColumn('vulnerabilities', 'is_kev', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn('vulnerabilities', 'kev_due_date', 'TEXT');
+  ensureColumn(
+    'vulnerabilities',
+    'known_ransomware',
+    'INTEGER NOT NULL DEFAULT 0',
+  );
+
+  // Composite indexes for fast Analytics, Dashboard, and Vulnerabilities queries
+  sqlite.exec(`
+    CREATE INDEX IF NOT EXISTS idx_vuln_status_severity
+      ON vulnerabilities(status, severity);
+    CREATE INDEX IF NOT EXISTS idx_vuln_status_fixable
+      ON vulnerabilities(status, is_fixable);
+    CREATE INDEX IF NOT EXISTS idx_vuln_status_kev
+      ON vulnerabilities(status, is_kev);
+    CREATE INDEX IF NOT EXISTS idx_vuln_status_layer
+      ON vulnerabilities(status, layer);
+    CREATE INDEX IF NOT EXISTS idx_vuln_server_target_cve
+      ON vulnerabilities(server_id, target_id, cve_id);
+    CREATE INDEX IF NOT EXISTS idx_vuln_last_scan_id
+      ON vulnerabilities(last_scan_id);
+    CREATE INDEX IF NOT EXISTS idx_scans_status_created
+      ON scans(status, created_at);
+    CREATE INDEX IF NOT EXISTS idx_snapshots_server_recorded
+      ON scan_snapshots(server_id, recorded_at);
   `);
 
   // Recover any scans left in running/queued state after an unexpected restart

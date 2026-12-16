@@ -8,7 +8,9 @@ import type {
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
+import { LoadingSpinner } from '@/components/ui/loading-spinner';
 import { Spinner } from '@/components/ui/spinner';
+import { InfoTooltip } from '@/components/ui/tooltip';
 import {
   Dialog,
   DialogContent,
@@ -170,8 +172,12 @@ export function NotificationsPage() {
         </Button>
       </div>
 
-      {channelsQuery.isLoading ? (
-        <div className="h-40 animate-pulse rounded-lg border border-[#222226] bg-[#111113]" />
+      {channelsQuery.isLoading || !channelsQuery.data ? (
+        <Card>
+          <CardContent className="p-0">
+            <LoadingSpinner label="Loading notification channels..." className="py-20" />
+          </CardContent>
+        </Card>
       ) : channels.length === 0 ? (
         <Card>
           <CardContent className="flex flex-col items-center justify-center py-14 text-center">
@@ -257,14 +263,17 @@ export function NotificationsPage() {
                       )}
                       Send Test
                     </Button>
-                    <Button
-                      size="icon-sm"
-                      variant="ghost"
-                      title="Delete channel"
-                      onClick={() => setChannelToDelete(ch)}
-                    >
-                      <Trash2 className="h-3.5 w-3.5 text-zinc-500 hover:text-red-400" />
-                    </Button>
+                    <InfoTooltip content="Delete channel">
+                      <Button
+                        size="icon-sm"
+                        variant="ghost"
+                        aria-label="Delete channel"
+                        className="border border-transparent text-zinc-500 hover:border-red-500/30 hover:bg-red-500/10 hover:text-red-400"
+                        onClick={() => setChannelToDelete(ch)}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    </InfoTooltip>
                   </div>
                 </div>
               </CardContent>

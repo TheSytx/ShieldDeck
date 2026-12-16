@@ -16,10 +16,13 @@ import type { VulnerabilityDto } from '@shielddeck/shared';
 import { LayerBadge } from '@/components/layer-badge';
 import {
   ConnectionStatusBadge,
+  KevBadge,
   NotScannedBadge,
+  RebootRequiredBadge,
   ScanStatusBadge,
   SeverityBadge,
 } from '@/components/severity-badge';
+import { UnusedKernelBanner } from '@/components/unused-kernel-banner';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { VulnerabilityDrawer } from '@/components/vulnerability-drawer';
@@ -42,9 +45,13 @@ export function DashboardPage() {
     refetchInterval: 20000,
   });
 
-  if (dashboardQuery.isLoading) {
+  if (dashboardQuery.isLoading || (!dashboardQuery.data && dashboardQuery.isFetching)) {
     return (
       <div className="space-y-5">
+        <div className="space-y-2">
+          <div className="h-6 w-44 animate-pulse rounded bg-[#141417]" />
+          <div className="h-3.5 w-80 animate-pulse rounded bg-[#111113]" />
+        </div>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
           {[1, 2, 3, 4].map((n) => (
             <div
@@ -53,7 +60,11 @@ export function DashboardPage() {
             />
           ))}
         </div>
-        <div className="h-64 animate-pulse rounded-lg border border-[#222226] bg-[#111113]" />
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
+          <div className="h-80 animate-pulse rounded-lg border border-[#222226] bg-[#111113] lg:col-span-2" />
+          <div className="h-80 animate-pulse rounded-lg border border-[#222226] bg-[#111113]" />
+        </div>
+        <div className="h-52 animate-pulse rounded-lg border border-[#222226] bg-[#111113]" />
       </div>
     );
   }
@@ -69,6 +80,12 @@ export function DashboardPage() {
 
   const { summary } = data;
   const counts = summary.counts;
+  const serversWithUnusedKernels = data.serverHealth.filter(
+    (s) => s.unusedKernels.length > 0,
+  );
+  const allUnusedKernels = Array.from(
+    new Set(serversWithUnusedKernels.flatMap((s) => s.unusedKernels)),
+  );
 
   return (
     <div className="space-y-5">
@@ -82,11 +99,26 @@ export function DashboardPage() {
             Agentless vulnerability posture across OS packages, Docker images, and Node.js dependencies.
           </p>
         </div>
-        {summary.ignoredCount > 0 && (
-          <span className="rounded-md border border-[#222226] bg-[#111113] px-2.5 py-1 text-[11px] text-zinc-400">
-            {summary.ignoredCount} suppressed finding(s) hidden
-          </span>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {summary.kevCount > 0 && (
+            <Link
+              to="/vulnerabilities?kevOnly=true"
+              className="inline-flex items-center gap-2 rounded-md border border-red-500/45 bg-red-500/15 px-2.5 py-1 text-[11px] font-medium text-red-200 transition-colors hover:border-red-400/70 hover:bg-red-500/20"
+            >
+              <KevBadge />
+              <span>
+                {summary.kevCount} actively exploited{' '}
+                {summary.kevCount === 1 ? 'CVE' : 'CVEs'}
+              </span>
+              <ArrowRight className="h-3 w-3 text-red-300" />
+            </Link>
+          )}
+          {summary.ignoredCount > 0 && (
+            <span className="rounded-md border border-[#222226] bg-[#111113] px-2.5 py-1 text-[11px] text-zinc-400">
+              {summary.ignoredCount} suppressed finding(s) hidden
+            </span>
+          )}
+        </div>
       </div>
 
       {/* KPI Strip */}
@@ -172,6 +204,18 @@ export function DashboardPage() {
         </Card>
       </div>
 
+      {/* Unused Old Kernel Maintenance Summary */}
+      {serversWithUnusedKernels.length > 0 && (
+        <UnusedKernelBanner
+          kernels={allUnusedKernels}
+          serverLabel={serversWithUnusedKernels.map((s) => s.name).join(', ')}
+          dismissKey={`fleet::${serversWithUnusedKernels
+            .map((s) => `${s.id}:${[...s.unusedKernels].sort().join(',')}`)
+            .sort()
+            .join('|')}`}
+        />
+      )}
+
       {/* Empty onboarding banner if no servers yet */}
       {summary.serversTotal === 0 && (
         <Card className="border-[#10b981]/30">
@@ -243,6 +287,12 @@ export function DashboardPage() {
                       <span className="font-mono text-xs font-semibold text-zinc-100">
                         {vuln.cveId}
                       </span>
+                      {vuln.isKev && (
+                        <KevBadge
+                          dueDate={vuln.kevDueDate}
+                          knownRansomware={vuln.knownRansomware}
+                        />
+                      )}
                       <LayerBadge layer={vuln.layer} />
                       {vuln.isFixable && (
                         <span className="rounded border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-medium text-[#05d7a0]">
@@ -253,7 +303,12 @@ export function DashboardPage() {
                     <p className="truncate text-xs text-zinc-400">
                       <span className="font-mono text-zinc-200">
                         {vuln.pkgName}
-                      </span>{' '}
+                      </span>
+                      {vuln.affectedPackages.length > 1 && (
+                        <span className="ml-1.5 rounded border border-[#27272a] bg-[#18181b] px-1 py-0.5 font-mono text-[10px] text-zinc-400">
+                          +{vuln.affectedPackages.length - 1} pkgs
+                        </span>
+                      )}{' '}
                       <span className="font-mono text-zinc-500">
                         {vuln.installedVersion}
                       </span>
@@ -309,6 +364,12 @@ export function DashboardPage() {
                         {srv.name}
                       </span>
                       <ConnectionStatusBadge status={srv.connectionStatus} />
+                      {srv.rebootRequired && (
+                        <RebootRequiredBadge
+                          pkgs={srv.rebootRequiredPkgs}
+                          compact
+                        />
+                      )}
                     </div>
                     <p className="mt-0.5 truncate font-mono text-[11px] text-zinc-500">
                       {srv.host} · {srv.pinnedTargets} targets

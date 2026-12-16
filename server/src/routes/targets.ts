@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { db } from '../db/index.js';
 import { servers, targets } from '../db/schema.js';
 import { HttpError } from '../middleware/error-handler.js';
+import { checkDockerTargetUpdates } from '../services/docker-update-checker.js';
 import { listTargetsWithStats } from '../services/queries.js';
 import { scanQueue } from '../services/scan-queue.js';
 
@@ -23,6 +24,30 @@ targetsRouter.get('/', (req, res) => {
   const serverId =
     serverIdParam && Number.isFinite(serverIdParam) ? serverIdParam : undefined;
   res.json({ targets: listTargetsWithStats(serverId) });
+});
+
+targetsRouter.post('/check-updates', async (req, res, next) => {
+  try {
+    const rawServerId = req.body?.serverId ?? req.query.serverId;
+    const serverId =
+      rawServerId !== undefined && rawServerId !== null && rawServerId !== ''
+        ? Number(rawServerId)
+        : undefined;
+    const validServerId =
+      serverId !== undefined && Number.isFinite(serverId) ? serverId : undefined;
+
+    const summary = await checkDockerTargetUpdates({
+      serverId: validServerId,
+      refreshInspectOverSsh: true,
+      forceRefresh: true,
+    });
+    res.json({
+      summary,
+      targets: listTargetsWithStats(validServerId),
+    });
+  } catch (err) {
+    next(err);
+  }
 });
 
 targetsRouter.post('/', (req, res, next) => {

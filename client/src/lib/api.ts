@@ -3,8 +3,11 @@ import type {
   AuthStatusResponse,
   DashboardResponse,
   DiscoveryResult,
+  DockerUpdateCheckSummary,
   NotificationChannelDto,
   QueueStatusDto,
+  RegistryCredentialDto,
+  RegistryTestResult,
   ScanDetailDto,
   ScanDto,
   ServerDto,
@@ -168,6 +171,14 @@ export const api = {
       request<{ scan: ScanDto }>(`/api/targets/${id}/scan`, {
         method: 'POST',
       }),
+    checkUpdates: (serverId?: number) =>
+      request<{ summary: DockerUpdateCheckSummary; targets: TargetDto[] }>(
+        '/api/targets/check-updates',
+        {
+          method: 'POST',
+          body: JSON.stringify(serverId ? { serverId } : {}),
+        },
+      ),
     remove: (id: number) =>
       request<{ ok: boolean }>(`/api/targets/${id}`, { method: 'DELETE' }),
   },
@@ -201,7 +212,8 @@ export const api = {
       layer?: string;
       severity?: string;
       fixableOnly?: boolean;
-      showIgnored?: boolean;
+      kevOnly?: boolean;
+      ignoredOnly?: boolean;
       status?: 'open' | 'fixed' | 'all';
       sortBy?: string;
       page?: number;
@@ -214,7 +226,8 @@ export const api = {
       if (params.layer && params.layer !== 'all') qs.set('layer', params.layer);
       if (params.severity && params.severity !== 'all') qs.set('severity', params.severity);
       qs.set('fixableOnly', params.fixableOnly === false ? 'false' : 'true');
-      if (params.showIgnored) qs.set('showIgnored', 'true');
+      if (params.kevOnly) qs.set('kevOnly', 'true');
+      if (params.ignoredOnly) qs.set('ignoredOnly', 'true');
       if (params.status) qs.set('status', params.status);
       if (params.sortBy) qs.set('sortBy', params.sortBy);
       if (params.page) qs.set('page', String(params.page));
@@ -292,11 +305,55 @@ export const api = {
       }),
   },
 
+  registries: {
+    list: () => request<{ registries: RegistryCredentialDto[] }>('/api/registries'),
+    create: (body: {
+      name: string;
+      registry: string;
+      username: string;
+      secret: string;
+    }) =>
+      request<{ registry: RegistryCredentialDto }>('/api/registries', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }),
+    update: (
+      id: number,
+      body: {
+        name?: string;
+        registry?: string;
+        username?: string;
+        secret?: string;
+      },
+    ) =>
+      request<{ registry: RegistryCredentialDto }>(`/api/registries/${id}`, {
+        method: 'PATCH',
+        body: JSON.stringify(body),
+      }),
+    remove: (id: number) =>
+      request<{ ok: boolean }>(`/api/registries/${id}`, { method: 'DELETE' }),
+    test: (body: {
+      id?: number;
+      registry: string;
+      username: string;
+      secret?: string;
+    }) =>
+      request<RegistryTestResult>('/api/registries/test', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }),
+    testSaved: (id: number) =>
+      request<RegistryTestResult>(`/api/registries/${id}/test`, {
+        method: 'POST',
+      }),
+  },
+
   settings: {
     get: () => request<SettingsDto>('/api/settings'),
     update: (body: {
       globalScheduleEnabled?: boolean;
       globalScheduleCron?: string;
+      ignoreUnfixedCves?: boolean;
       retentionDays?: number;
     }) =>
       request<SettingsDto>('/api/settings', {

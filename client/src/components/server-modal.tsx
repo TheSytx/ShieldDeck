@@ -94,6 +94,10 @@ export function ServerModal({
     },
     onSuccess: (res) => {
       setTestResult(res);
+      if (editingServer && !credential.trim()) {
+        queryClient.invalidateQueries({ queryKey: ['servers'] });
+        queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+      }
     },
     onError: (err) => {
       setTestResult({
@@ -105,6 +109,8 @@ export function ServerModal({
         kernel: null,
         dockerAvailable: false,
         dockerVersion: null,
+        rebootRequired: false,
+        rebootRequiredPkgs: [],
         message: err instanceof Error ? err.message : 'Connection test failed',
       });
     },

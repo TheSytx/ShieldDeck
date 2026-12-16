@@ -17,15 +17,18 @@ import { dashboardRouter } from './routes/dashboard.js';
 import { eventsRouter } from './routes/events.js';
 import { healthRouter } from './routes/health.js';
 import { notificationsRouter } from './routes/notifications.js';
+import { registriesRouter } from './routes/registries.js';
 import { scansRouter } from './routes/scans.js';
 import { serversRouter } from './routes/servers.js';
 import { settingsRouter } from './routes/settings.js';
 import { systemRouter } from './routes/system.js';
 import { targetsRouter } from './routes/targets.js';
 import { vulnerabilitiesRouter } from './routes/vulnerabilities.js';
+import { cisaKevService } from './services/cisa-kev.js';
 import { scheduleManager } from './services/scheduler.js';
 
 bootstrapDatabase();
+cisaKevService.init();
 scheduleManager.reload();
 
 const app = express();
@@ -47,6 +50,7 @@ app.use('/api/scans', requireAuth, scansRouter);
 app.use('/api/vulnerabilities', requireAuth, vulnerabilitiesRouter);
 app.use('/api/analytics', requireAuth, analyticsRouter);
 app.use('/api/notifications', requireAuth, notificationsRouter);
+app.use('/api/registries', requireAuth, registriesRouter);
 app.use('/api/settings', requireAuth, settingsRouter);
 app.use('/api/system', requireAuth, systemRouter);
 app.use('/api/events', requireAuth, eventsRouter);

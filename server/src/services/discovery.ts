@@ -9,7 +9,12 @@ import type {
 import { db } from '../db/index.js';
 import { servers, targets } from '../db/schema.js';
 import {
+  checkDockerTargetUpdates,
+  inspectRemoteDockerContainers,
+} from './docker-update-checker.js';
+import {
   buildSshConfigFromEncrypted,
+  detectRebootRequired,
   execCommand,
   parseOsRelease,
   withSshClient,
@@ -20,6 +25,10 @@ interface DiscoveredItem {
   name: string;
   identifier: string;
   metadata: TargetMetadata;
+  localDigest?: string | null;
+  composeWorkDir?: string | null;
+  composeService?: string | null;
+  imageArch?: string | null;
 }
 
 const EXCLUDED_DIR_NAMES = [
@@ -88,11 +97,13 @@ export async function discoverServerTargets(
   let detectedOsId = server.osId;
   let detectedOsVersion = server.osVersion;
   let detectedDockerAvailable = false;
+  let detectedRebootRequired = server.rebootRequired;
+  let detectedRebootRequiredPkgs: string[] = [];
 
   await withSshClient(
     sshConfig,
     async (client) => {
-      // 1. OS Packages discovery
+      // 1. OS Packages discovery & reboot-required check
       const osReleaseRes = await execCommand(
         client,
         'cat /etc/os-release 2>/dev/null || true',
@@ -103,6 +114,10 @@ export async function discoverServerTargets(
       detectedOsName = parsedOs.osName ?? detectedOsName;
       detectedOsId = parsedOs.osId ?? detectedOsId;
       detectedOsVersion = parsedOs.osVersion ?? detectedOsVersion;
+
+      const rebootStatus = await detectRebootRequired(client, signal);
+      detectedRebootRequired = rebootStatus.rebootRequired;
+      detectedRebootRequiredPkgs = rebootStatus.rebootRequiredPkgs;
 
       const pkgDbCheck = await execCommand(
         client,
@@ -136,48 +151,46 @@ export async function discoverServerTargets(
       osFound = 1;
     }
 
-    // 2. Running Docker containers discovery (graceful fallback if unavailable)
-    const dockerRes = await execCommand(
-      client,
-      `command -v docker >/dev/null 2>&1 && docker ps --format '{{.Names}}\t{{.Image}}\t{{.ID}}' 2>&1 || echo "__NO_DOCKER__"`,
-      15000,
-      signal,
-    );
-
-    const dockerOutput = dockerRes.stdout.trim();
-    if (dockerOutput === '__NO_DOCKER__') {
+    // 2. Running Docker containers discovery + RepoDigests & Compose labels
+    const dockerInspect = await inspectRemoteDockerContainers(client, signal);
+    if (!dockerInspect.available) {
       detectedDockerAvailable = false;
-      dockerWarning = 'Docker is not installed on this host; container discovery skipped.';
-    } else if (
-      dockerRes.code !== 0 ||
-      dockerOutput.toLowerCase().includes('permission denied') ||
-      dockerOutput.toLowerCase().includes('cannot connect to the docker daemon')
-    ) {
-      detectedDockerAvailable = false;
-      dockerWarning =
-        'Docker daemon could not be queried (permission denied or daemon stopped); container discovery skipped.';
+      dockerWarning = dockerInspect.warning;
     } else {
       detectedDockerAvailable = true;
       const seenImages = new Map<
         string,
-        { containerNames: string[]; containerId: string }
+        {
+          containerNames: string[];
+          containerId: string;
+          localDigest: string | null;
+          composeWorkDir: string | null;
+          composeService: string | null;
+          imageArch: string;
+        }
       >();
 
-      for (const line of dockerOutput.split(/\r?\n/)) {
-        const trimmed = line.trim();
-        if (!trimmed) continue;
-        const [containerName, image, containerId] = trimmed.split('\t');
-        if (!image) continue;
-
-        const existing = seenImages.get(image);
+      for (const c of dockerInspect.containers) {
+        const existing = seenImages.get(c.imageRef);
         if (existing) {
-          if (containerName && !existing.containerNames.includes(containerName)) {
-            existing.containerNames.push(containerName);
+          if (c.containerName && !existing.containerNames.includes(c.containerName)) {
+            existing.containerNames.push(c.containerName);
+          }
+          if (!existing.localDigest && c.localDigest) {
+            existing.localDigest = c.localDigest;
+          }
+          if (!existing.composeWorkDir && c.composeWorkDir) {
+            existing.composeWorkDir = c.composeWorkDir;
+            existing.composeService = c.composeService;
           }
         } else {
-          seenImages.set(image, {
-            containerNames: containerName ? [containerName] : [],
-            containerId: containerId ?? '',
+          seenImages.set(c.imageRef, {
+            containerNames: c.containerName ? [c.containerName] : [],
+            containerId: c.containerId,
+            localDigest: c.localDigest,
+            composeWorkDir: c.composeWorkDir,
+            composeService: c.composeService,
+            imageArch: c.imageArch,
           });
         }
       }
@@ -196,6 +209,10 @@ export async function discoverServerTargets(
             containerId: info.containerId,
             image,
           },
+          localDigest: info.localDigest,
+          composeWorkDir: info.composeWorkDir,
+          composeService: info.composeService,
+          imageArch: info.imageArch,
         });
         dockerFound += 1;
       }
@@ -288,10 +305,20 @@ export async function discoverServerTargets(
       .get();
 
     if (existing) {
+      const dockerFields =
+        item.type === 'docker'
+          ? {
+              localDigest: item.localDigest ?? null,
+              composeWorkDir: item.composeWorkDir ?? null,
+              composeService: item.composeService ?? null,
+              imageArch: item.imageArch ?? null,
+            }
+          : {};
       db.update(targets)
         .set({
           name: item.name,
           metadataJson: JSON.stringify(item.metadata),
+          ...dockerFields,
           updatedAt: now,
         })
         .where(eq(targets.id, existing.id))
@@ -304,6 +331,10 @@ export async function discoverServerTargets(
           name: item.name,
           identifier: item.identifier,
           metadataJson: JSON.stringify(item.metadata),
+          localDigest: item.localDigest ?? null,
+          composeWorkDir: item.composeWorkDir ?? null,
+          composeService: item.composeService ?? null,
+          imageArch: item.imageArch ?? null,
           pinned: true,
           manual: false,
           createdAt: now,
@@ -319,6 +350,8 @@ export async function discoverServerTargets(
       osId: detectedOsId,
       osVersion: detectedOsVersion,
       dockerAvailable: detectedDockerAvailable,
+      rebootRequired: detectedRebootRequired,
+      rebootRequiredPkgsJson: JSON.stringify(detectedRebootRequiredPkgs),
       connectionStatus: 'online',
       lastError: null,
       lastDiscoveredAt: now,
@@ -326,6 +359,14 @@ export async function discoverServerTargets(
     })
     .where(eq(servers.id, serverId))
     .run();
+
+  if (dockerFound > 0) {
+    try {
+      await checkDockerTargetUpdates({ serverId });
+    } catch {
+      // Never fail discovery if upstream registry digest check fails
+    }
+  }
 
   return {
     serverId,

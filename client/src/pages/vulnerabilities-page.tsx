@@ -6,15 +6,17 @@ import {
   ArrowUpDown,
   ChevronDown,
   EyeOff,
+  Flame,
   Search,
   Shield,
   ShieldCheck,
 } from 'lucide-react';
 import type { VulnerabilityDto } from '@shielddeck/shared';
 import { LayerBadge } from '@/components/layer-badge';
-import { SeverityBadge } from '@/components/severity-badge';
+import { KevBadge, SeverityBadge } from '@/components/severity-badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
+import { LoadingSpinner } from '@/components/ui/loading-spinner';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -32,6 +34,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
+import { InfoTooltip } from '@/components/ui/tooltip';
 import { VulnerabilityDrawer } from '@/components/vulnerability-drawer';
 import { api } from '@/lib/api';
 import { cn, formatRelativeTime } from '@/lib/utils';
@@ -57,7 +60,10 @@ export function VulnerabilitiesPage() {
   const [layer, setLayer] = React.useState('all');
   const [severity, setSeverity] = React.useState('all');
   const [fixableOnly, setFixableOnly] = React.useState(true);
-  const [showIgnored, setShowIgnored] = React.useState(false);
+  const [kevOnly, setKevOnly] = React.useState(
+    searchParams.get('kevOnly') === 'true',
+  );
+  const [ignoredOnly, setIgnoredOnly] = React.useState(false);
   const [sortBy, setSortBy] = React.useState<VulnSort>('severity');
   const [page, setPage] = React.useState(1);
   const [selectedVuln, setSelectedVuln] =
@@ -77,7 +83,8 @@ export function VulnerabilitiesPage() {
       layer,
       severity,
       fixableOnly,
-      showIgnored,
+      kevOnly,
+      ignoredOnly,
       sortBy,
       page,
     ],
@@ -88,8 +95,9 @@ export function VulnerabilitiesPage() {
         targetId: targetIdParam ? Number(targetIdParam) : null,
         layer,
         severity,
-        fixableOnly,
-        showIgnored,
+        fixableOnly: ignoredOnly ? false : fixableOnly,
+        kevOnly,
+        ignoredOnly,
         sortBy,
         page,
         pageSize: 50,
@@ -98,7 +106,7 @@ export function VulnerabilitiesPage() {
 
   React.useEffect(() => {
     setPage(1);
-  }, [search, serverId, layer, severity, fixableOnly, showIgnored, sortBy]);
+  }, [search, serverId, layer, severity, fixableOnly, kevOnly, ignoredOnly, sortBy]);
 
   const data = vulnsQuery.data;
   const items = data?.items ?? [];
@@ -119,12 +127,21 @@ export function VulnerabilitiesPage() {
 
         {summary && (
           <div className="flex flex-wrap items-center gap-1.5">
+            {summary.kev > 0 && (
+              <button
+                type="button"
+                onClick={() => setKevOnly((prev) => !prev)}
+                className="cursor-pointer transition-opacity hover:opacity-90"
+              >
+                <KevBadge count={summary.kev} className="rounded-full px-2 py-1 text-[11px]" />
+              </button>
+            )}
             <button
               type="button"
               onClick={() =>
                 setSeverity(severity === 'CRITICAL' ? 'all' : 'CRITICAL')
               }
-              className="transition-opacity hover:opacity-90"
+              className="cursor-pointer transition-opacity hover:opacity-90"
             >
               <SeverityBadge severity="CRITICAL" count={summary.critical} />
             </button>
@@ -166,19 +183,19 @@ export function VulnerabilitiesPage() {
         )}
       </div>
 
-      {/* Standardized h-9 Filter Toolbar */}
-      <div className="flex flex-wrap items-center gap-2.5">
-        <div className="relative min-w-[220px] flex-1 max-w-xs">
+      {/* Standardized h-9 Single-Row Fixed-Width Filter Toolbar */}
+      <div className="flex flex-wrap items-center gap-2 xl:flex-nowrap">
+        <div className="relative min-w-[150px] flex-1">
           <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-zinc-500" />
           <Input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search CVE ID, package, project..."
+            placeholder="Search CVE, package, project..."
             className="h-9 pl-9 text-xs"
           />
         </div>
 
-        <div className="w-40">
+        <div className="w-[132px] shrink-0">
           <Select value={serverId} onValueChange={setServerId}>
             <SelectTrigger>
               <SelectValue placeholder="All Servers" />
@@ -194,7 +211,7 @@ export function VulnerabilitiesPage() {
           </Select>
         </div>
 
-        <div className="w-32">
+        <div className="w-[116px] shrink-0">
           <Select value={layer} onValueChange={setLayer}>
             <SelectTrigger>
               <SelectValue placeholder="All Layers" />
@@ -208,7 +225,7 @@ export function VulnerabilitiesPage() {
           </Select>
         </div>
 
-        <div className="w-36">
+        <div className="w-[128px] shrink-0">
           <Select value={severity} onValueChange={setSeverity}>
             <SelectTrigger>
               <SelectValue placeholder="All Severities" />
@@ -225,36 +242,84 @@ export function VulnerabilitiesPage() {
         </div>
 
         {/* Fixable Only Toggle (h-9, Default ON) */}
-        <label className="flex h-9 cursor-pointer select-none items-center gap-2 rounded-md border border-[#222226] bg-[#09090b] px-3 text-xs text-zinc-200 transition-colors hover:border-[#2e2e34]">
-          <Switch checked={fixableOnly} onCheckedChange={setFixableOnly} />
-          <span>Fixable only</span>
-        </label>
-
-        {/* Show Ignored Toggle (h-9) */}
-        <button
-          type="button"
-          onClick={() => setShowIgnored((prev) => !prev)}
-          className={cn(
-            'inline-flex h-9 items-center gap-1.5 rounded-md border px-3 text-xs transition-colors',
-            showIgnored
-              ? 'border-amber-500/40 bg-amber-500/10 text-amber-300'
-              : 'border-[#222226] bg-[#09090b] text-zinc-400 hover:border-[#2e2e34] hover:text-zinc-200',
-          )}
+        <InfoTooltip
+          content={
+            ignoredOnly
+              ? 'All ignored findings are shown while Ignored filter is active'
+              : 'Show only vulnerabilities with an available upstream fix'
+          }
         >
-          <EyeOff className="h-3.5 w-3.5" />
-          <span>Ignored</span>
-        </button>
+          <label
+            className={cn(
+              'flex h-9 shrink-0 cursor-pointer select-none items-center gap-2 whitespace-nowrap rounded-md border border-[#222226] bg-[#09090b] px-2.5 text-xs text-zinc-200 transition-colors hover:border-[#2e2e34]',
+              ignoredOnly && 'opacity-55',
+            )}
+          >
+            <Switch
+              checked={fixableOnly}
+              disabled={ignoredOnly}
+              onCheckedChange={setFixableOnly}
+            />
+            <span>Fixable only</span>
+          </label>
+        </InfoTooltip>
 
-        {/* Sort DropdownMenu (h-9) */}
+        {/* CISA KEV Only Filter Toggle (h-9) */}
+        <InfoTooltip content="Filter to CISA Known Exploited Vulnerabilities only">
+          <button
+            type="button"
+            onClick={() => setKevOnly((prev) => !prev)}
+            className={cn(
+              'inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 text-xs font-medium transition-colors',
+              kevOnly
+                ? 'border-red-500/50 bg-red-500/15 text-red-300'
+                : 'border-[#222226] bg-[#09090b] text-zinc-400 hover:border-[#2e2e34] hover:text-zinc-200',
+            )}
+          >
+            <Flame className={cn('h-3.5 w-3.5 shrink-0', kevOnly ? 'text-amber-400' : 'text-zinc-500')} />
+            <span>KEV only</span>
+            {summary && summary.kev > 0 && (
+              <span className="rounded bg-red-500/20 px-1.5 py-0.5 font-mono text-[10px] text-red-300">
+                {summary.kev}
+              </span>
+            )}
+          </button>
+        </InfoTooltip>
+
+        {/* Ignored Only Toggle (h-9) */}
+        <InfoTooltip content="Show only ignored and acknowledged findings">
+          <button
+            type="button"
+            onClick={() => setIgnoredOnly((prev) => !prev)}
+            className={cn(
+              'inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 text-xs font-medium transition-colors',
+              ignoredOnly
+                ? 'border-amber-500/45 bg-amber-500/15 text-amber-300'
+                : 'border-[#222226] bg-[#09090b] text-zinc-400 hover:border-[#2e2e34] hover:text-zinc-200',
+            )}
+          >
+            <EyeOff className="h-3.5 w-3.5 shrink-0" />
+            <span>Ignored</span>
+            {(data?.ignoredCount ?? 0) > 0 && (
+              <span className="rounded bg-amber-500/20 px-1.5 py-0.5 font-mono text-[10px] text-amber-300">
+                {data?.ignoredCount}
+              </span>
+            )}
+          </button>
+        </InfoTooltip>
+
+        {/* Fixed-Width Sort DropdownMenu (h-9) */}
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button
               variant="outline"
-              className="group h-9 gap-2 text-xs font-normal"
+              className="group h-9 w-[158px] shrink-0 justify-between gap-1.5 px-2.5 text-xs font-normal"
             >
-              <ArrowUpDown className="h-3.5 w-3.5 text-zinc-400" />
-              <span>Sort: {SORT_LABELS[sortBy]}</span>
-              <ChevronDown className="h-3.5 w-3.5 text-zinc-400 transition-transform duration-200 group-data-[state=open]:rotate-180 group-data-[state=open]:text-[#05d7a0]" />
+              <span className="flex min-w-0 items-center gap-1.5">
+                <ArrowUpDown className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
+                <span className="truncate">Sort: {SORT_LABELS[sortBy]}</span>
+              </span>
+              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-zinc-400 transition-transform duration-200 group-data-[state=open]:rotate-180 group-data-[state=open]:text-[#05d7a0]" />
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
@@ -298,13 +363,10 @@ export function VulnerabilitiesPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-[#222226]">
-              {vulnsQuery.isLoading ? (
+              {vulnsQuery.isLoading || !data ? (
                 <tr>
-                  <td
-                    colSpan={8}
-                    className="px-4 py-12 text-center text-zinc-500"
-                  >
-                    Loading vulnerabilities...
+                  <td colSpan={8} className="px-4 py-6">
+                    <LoadingSpinner label="Loading vulnerabilities..." />
                   </td>
                 </tr>
               ) : items.length === 0 ? (
@@ -318,6 +380,16 @@ export function VulnerabilitiesPage() {
                         </p>
                         <p className="mt-1 text-[11px] text-zinc-500">
                           Add a server and run a scan to explore CVEs.
+                        </p>
+                      </>
+                    ) : ignoredOnly ? (
+                      <>
+                        <EyeOff className="mx-auto h-8 w-8 text-zinc-600" />
+                        <p className="mt-2 font-medium text-zinc-200">
+                          No ignored vulnerabilities
+                        </p>
+                        <p className="mt-1 text-[11px] text-zinc-500">
+                          Findings you ignore or acknowledge from the detail drawer will appear here.
                         </p>
                       </>
                     ) : (
@@ -353,12 +425,49 @@ export function VulnerabilitiesPage() {
                       </div>
                     </td>
                     <td className="px-4 py-3 font-mono font-semibold text-zinc-100">
-                      {vuln.cveId}
+                      <div className="flex items-center gap-1.5">
+                        <span>{vuln.cveId}</span>
+                        {vuln.isKev && (
+                          <KevBadge
+                            dueDate={vuln.kevDueDate}
+                            knownRansomware={vuln.knownRansomware}
+                          />
+                        )}
+                      </div>
                     </td>
                     <td className="px-4 py-3">
-                      <span className="font-mono font-medium text-zinc-200">
-                        {vuln.pkgName}
-                      </span>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-mono font-medium text-zinc-200">
+                          {vuln.pkgName}
+                        </span>
+                        {vuln.affectedPackages.length > 1 && (
+                          <InfoTooltip
+                            content={
+                              <div className="space-y-1">
+                                <p className="font-semibold text-zinc-200">
+                                  Affected packages ({vuln.affectedPackages.length})
+                                </p>
+                                <div className="space-y-0.5 font-mono text-[10.5px] text-zinc-400">
+                                  {vuln.affectedPackages.slice(0, 6).map((p, i) => (
+                                    <div key={`${p.pkgName}-${i}`} className="truncate">
+                                      • {p.pkgName}
+                                    </div>
+                                  ))}
+                                  {vuln.affectedPackages.length > 6 && (
+                                    <div className="text-zinc-500">
+                                      +{vuln.affectedPackages.length - 6} more
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            }
+                          >
+                            <span className="rounded border border-[#27272a] bg-[#18181b] px-1.5 py-0.5 font-mono text-[10px] font-medium text-zinc-400">
+                              +{vuln.affectedPackages.length - 1} pkgs
+                            </span>
+                          </InfoTooltip>
+                        )}
+                      </div>
                     </td>
                     <td className="px-4 py-3 font-mono text-[11px]">
                       <div className="flex items-center gap-1.5">

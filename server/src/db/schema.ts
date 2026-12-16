@@ -40,6 +40,14 @@ export const servers = sqliteTable('servers', {
   osName: text('os_name'),
   osId: text('os_id'),
   osVersion: text('os_version'),
+  activeKernel: text('active_kernel'),
+  unusedKernelsJson: text('unused_kernels_json').notNull().default('[]'),
+  rebootRequired: integer('reboot_required', { mode: 'boolean' })
+    .notNull()
+    .default(false),
+  rebootRequiredPkgsJson: text('reboot_required_pkgs_json')
+    .notNull()
+    .default('[]'),
   dockerAvailable: integer('docker_available', { mode: 'boolean' })
     .notNull()
     .default(false),
@@ -72,6 +80,13 @@ export const targets = sqliteTable(
     lastScanStatus: text('last_scan_status'),
     lastScanError: text('last_scan_error'),
     lastScannedAt: text('last_scanned_at'),
+    localDigest: text('local_digest'),
+    remoteDigest: text('remote_digest'),
+    updateAvailable: integer('update_available', { mode: 'boolean' }),
+    updateCheckedAt: text('update_checked_at'),
+    composeWorkDir: text('compose_work_dir'),
+    composeService: text('compose_service'),
+    imageArch: text('image_arch'),
     createdAt: text('created_at').notNull(),
     updatedAt: text('updated_at').notNull(),
   },
@@ -144,7 +159,13 @@ export const vulnerabilities = sqliteTable(
     pkgPath: text('pkg_path'),
     installedVersion: text('installed_version').notNull(),
     fixedVersion: text('fixed_version'),
+    affectedPackagesJson: text('affected_packages_json').notNull().default('[]'),
     isFixable: integer('is_fixable', { mode: 'boolean' })
+      .notNull()
+      .default(false),
+    isKev: integer('is_kev', { mode: 'boolean' }).notNull().default(false),
+    kevDueDate: text('kev_due_date'),
+    knownRansomware: integer('known_ransomware', { mode: 'boolean' })
       .notNull()
       .default(false),
     severity: text('severity').notNull(),
@@ -164,6 +185,16 @@ export const vulnerabilities = sqliteTable(
     index('idx_vuln_server_status').on(table.serverId, table.status),
     index('idx_vuln_target_status').on(table.targetId, table.status),
     index('idx_vuln_severity_fixable').on(table.severity, table.isFixable),
+    index('idx_vuln_status_severity').on(table.status, table.severity),
+    index('idx_vuln_status_fixable').on(table.status, table.isFixable),
+    index('idx_vuln_status_kev').on(table.status, table.isKev),
+    index('idx_vuln_status_layer').on(table.status, table.layer),
+    index('idx_vuln_server_target_cve').on(
+      table.serverId,
+      table.targetId,
+      table.cveId,
+    ),
+    index('idx_vuln_last_scan_id').on(table.lastScanId),
     index('idx_vuln_cve_id').on(table.cveId),
     index('idx_vuln_layer').on(table.layer),
   ],
@@ -238,3 +269,19 @@ export const appSettings = sqliteTable('app_settings', {
   value: text('value').notNull(),
   updatedAt: text('updated_at').notNull(),
 });
+
+export const registryCredentials = sqliteTable(
+  'registry_credentials',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    name: text('name').notNull(),
+    registry: text('registry').notNull().unique(),
+    username: text('username').notNull(),
+    secretEncrypted: text('secret_encrypted').notNull(),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [
+    uniqueIndex('idx_registry_credentials_registry').on(table.registry),
+  ],
+);

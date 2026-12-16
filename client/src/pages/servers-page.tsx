@@ -2,6 +2,7 @@ import * as React from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  ArrowUp,
   ArrowUpDown,
   ChevronDown,
   Clock,
@@ -17,14 +18,19 @@ import {
 import type { ServerDto } from '@shielddeck/shared';
 import {
   ConnectionStatusBadge,
+  KevBadge,
   NotScannedBadge,
+  RebootRequiredBadge,
   SeverityBadge,
 } from '@/components/severity-badge';
 import { ServerModal } from '@/components/server-modal';
+import { UnusedKernelBanner } from '@/components/unused-kernel-banner';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
+import { LoadingSpinner } from '@/components/ui/loading-spinner';
 import { Spinner } from '@/components/ui/spinner';
+import { InfoTooltip } from '@/components/ui/tooltip';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -205,10 +211,10 @@ export function ServersPage() {
         </p>
       </div>
 
-      {/* Standardized h-9 Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <div className="relative w-64">
+      {/* Standardized h-9 Fixed-Width Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative w-[240px] shrink-0">
             <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-zinc-500" />
             <Input
               value={search}
@@ -222,11 +228,13 @@ export function ServersPage() {
             <DropdownMenuTrigger asChild>
               <Button
                 variant="outline"
-                className="group h-9 gap-2 text-xs font-normal"
+                className="group h-9 w-[166px] shrink-0 justify-between gap-1.5 px-2.5 text-xs font-normal"
               >
-                <ArrowUpDown className="h-3.5 w-3.5 text-zinc-400" />
-                <span>Sort: {SORT_LABELS[sortBy]}</span>
-                <ChevronDown className="h-3.5 w-3.5 text-zinc-400 transition-transform duration-200 group-data-[state=open]:rotate-180 group-data-[state=open]:text-[#05d7a0]" />
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <ArrowUpDown className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
+                  <span className="truncate">Sort: {SORT_LABELS[sortBy]}</span>
+                </span>
+                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-zinc-400 transition-transform duration-200 group-data-[state=open]:rotate-180 group-data-[state=open]:text-[#05d7a0]" />
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="start">
@@ -251,15 +259,12 @@ export function ServersPage() {
       </div>
 
       {/* Server Cards */}
-      {serversQuery.isLoading ? (
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-          {[1, 2].map((n) => (
-            <div
-              key={n}
-              className="h-44 animate-pulse rounded-lg border border-[#222226] bg-[#111113]"
-            />
-          ))}
-        </div>
+      {serversQuery.isLoading || !serversQuery.data ? (
+        <Card>
+          <CardContent className="p-0">
+            <LoadingSpinner label="Loading servers..." className="py-20" />
+          </CardContent>
+        </Card>
       ) : filteredServers.length === 0 ? (
         <Card>
           <CardContent className="flex flex-col items-center justify-center py-14 text-center">
@@ -295,6 +300,9 @@ export function ServersPage() {
                         {server.name}
                       </h2>
                       <ConnectionStatusBadge status={server.connectionStatus} />
+                      {server.rebootRequired && (
+                        <RebootRequiredBadge pkgs={server.rebootRequiredPkgs} />
+                      )}
                       {server.scheduleEnabled && server.scheduleCron && (
                         <span className="inline-flex items-center gap-1 rounded border border-[#222226] bg-[#09090b] px-1.5 py-0.5 font-mono text-[10px] text-zinc-400">
                           <Clock className="h-3 w-3 text-[#05d7a0]" />
@@ -305,29 +313,35 @@ export function ServersPage() {
                     <p className="font-mono text-xs text-zinc-400">
                       {server.username}@{server.host}:{server.port}
                       {server.osName ? ` · ${server.osName}` : ''}
+                      {server.activeKernel ? ` · ${server.activeKernel}` : ''}
                     </p>
                   </div>
 
                   <div className="flex items-center gap-1">
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      title="Edit server"
-                      onClick={() => {
-                        setEditingServer(server);
-                        setModalOpen(true);
-                      }}
-                    >
-                      <Pencil className="h-3.5 w-3.5" />
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      title="Delete server"
-                      onClick={() => setServerToDelete(server)}
-                    >
-                      <Trash2 className="h-3.5 w-3.5 text-zinc-400 hover:text-red-400" />
-                    </Button>
+                    <InfoTooltip content="Edit server">
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        aria-label="Edit server"
+                        onClick={() => {
+                          setEditingServer(server);
+                          setModalOpen(true);
+                        }}
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </Button>
+                    </InfoTooltip>
+                    <InfoTooltip content="Delete server">
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        aria-label="Delete server"
+                        className="border border-transparent text-zinc-400 hover:border-red-500/30 hover:bg-red-500/10 hover:text-red-400"
+                        onClick={() => setServerToDelete(server)}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    </InfoTooltip>
                   </div>
                 </div>
 
@@ -340,6 +354,9 @@ export function ServersPage() {
                       <SeverityBadge severity="CLEAN" />
                     ) : (
                       <>
+                        {server.counts.kev > 0 && (
+                          <KevBadge count={server.counts.kev} />
+                        )}
                         {server.counts.critical > 0 && (
                           <SeverityBadge
                             severity="CRITICAL"
@@ -368,16 +385,36 @@ export function ServersPage() {
                     )}
                   </div>
                   <div className="flex items-center gap-3 text-[11px] text-zinc-400">
+                    {server.updatesAvailableCount > 0 && (
+                      <InfoTooltip content="Docker image updates available on this host">
+                        <button
+                          type="button"
+                          onClick={() => navigate(`/targets?serverId=${server.id}`)}
+                          className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 text-[10.5px] font-medium text-[#05d7a0] transition-colors hover:border-emerald-400/60 hover:bg-emerald-500/20"
+                        >
+                          <ArrowUp className="h-3 w-3 shrink-0" />
+                          {server.updatesAvailableCount}{' '}
+                          {server.updatesAvailableCount === 1 ? 'update' : 'updates'}
+                        </button>
+                      </InfoTooltip>
+                    )}
                     <button
                       type="button"
                       onClick={() => navigate(`/targets?serverId=${server.id}`)}
-                      className="hover:text-[#05d7a0] hover:underline"
+                      className="cursor-pointer hover:text-[#05d7a0] hover:underline"
                     >
                       {server.pinnedTargetCount}/{server.targetCount} targets pinned
                     </button>
                     <span>Scanned {formatRelativeTime(server.lastScannedAt)}</span>
                   </div>
                 </div>
+
+                {server.unusedKernels.length > 0 && (
+                  <UnusedKernelBanner
+                    kernels={server.unusedKernels}
+                    dismissKey={`server-${server.id}`}
+                  />
+                )}
 
                 {server.lastError && (
                   <div className="rounded border border-red-500/30 bg-red-500/10 px-3 py-1.5 text-[11px] text-red-300">

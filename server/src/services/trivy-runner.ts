@@ -5,6 +5,11 @@ import { normalizeSeverity, type SeverityLevel } from '@shielddeck/shared';
 import { env } from '../config/env.js';
 import { runtimeCache } from '../lib/cache.js';
 import { getSetting, setSetting } from '../lib/settings-store.js';
+import {
+  maskSecrets,
+  parseDockerImageRef,
+  resolveRegistryCredential,
+} from './registry-credentials.js';
 
 const SIX_HOURS_MS = 6 * 60 * 60 * 1000;
 
@@ -77,6 +82,8 @@ function runProcess(
   args: string[],
   timeoutMs = 10 * 60 * 1000,
   signal?: AbortSignal,
+  extraEnv?: Record<string, string>,
+  secretsToMask: string[] = [],
 ): Promise<{ stdout: string; stderr: string; code: number }> {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
@@ -90,6 +97,7 @@ function runProcess(
         ...process.env,
         TRIVY_CACHE_DIR: env.trivyCacheDir,
         TRIVY_NO_PROGRESS: 'true',
+        ...(extraEnv ?? {}),
       },
     });
 
@@ -152,9 +160,11 @@ function runProcess(
       cleanup();
       if (settled) return;
       settled = true;
+      const rawStdout = Buffer.concat(stdoutChunks).toString('utf8');
+      const rawStderr = Buffer.concat(stderrChunks).toString('utf8');
       resolve({
-        stdout: Buffer.concat(stdoutChunks).toString('utf8'),
-        stderr: Buffer.concat(stderrChunks).toString('utf8'),
+        stdout: secretsToMask.length > 0 ? maskSecrets(rawStdout, secretsToMask) : rawStdout,
+        stderr: secretsToMask.length > 0 ? maskSecrets(rawStderr, secretsToMask) : rawStderr,
         code: code ?? 1,
       });
     });
@@ -352,21 +362,21 @@ export async function runTrivyRootfs(
   rootfsDir: string,
   onLog?: (line: string) => void,
   signal?: AbortSignal,
+  ignoreUnfixed = true,
 ): Promise<TrivyScanOutcome> {
-  onLog?.(`[trivy] Running rootfs scan on staged OS metadata...`);
-  const res = await runProcess(
-    env.trivyBin,
-    [
-      'rootfs',
-      ...COMMON_SCAN_FLAGS,
-      '--list-all-pkgs',
-      '--cache-dir',
-      env.trivyCacheDir,
-      rootfsDir,
-    ],
-    10 * 60 * 1000,
-    signal,
+  onLog?.(
+    `[trivy] Running rootfs scan on staged OS metadata${ignoreUnfixed ? ' (fixable only)' : ''}...`,
   );
+  const args = [
+    'rootfs',
+    ...COMMON_SCAN_FLAGS,
+    ...(ignoreUnfixed ? ['--ignore-unfixed'] : []),
+    '--list-all-pkgs',
+    '--cache-dir',
+    env.trivyCacheDir,
+    rootfsDir,
+  ];
+  const res = await runProcess(env.trivyBin, args, 10 * 60 * 1000, signal);
 
   if (res.code !== 0) {
     const detail = (res.stderr || res.stdout).trim();
@@ -402,21 +412,21 @@ export async function runTrivyFs(
   fsDir: string,
   onLog?: (line: string) => void,
   signal?: AbortSignal,
+  ignoreUnfixed = true,
 ): Promise<TrivyScanOutcome> {
-  onLog?.(`[trivy] Running fs scan on staged Node.js lockfile...`);
-  const res = await runProcess(
-    env.trivyBin,
-    [
-      'fs',
-      ...COMMON_SCAN_FLAGS,
-      '--list-all-pkgs',
-      '--cache-dir',
-      env.trivyCacheDir,
-      fsDir,
-    ],
-    10 * 60 * 1000,
-    signal,
+  onLog?.(
+    `[trivy] Running fs scan on staged Node.js lockfile${ignoreUnfixed ? ' (fixable only)' : ''}...`,
   );
+  const args = [
+    'fs',
+    ...COMMON_SCAN_FLAGS,
+    ...(ignoreUnfixed ? ['--ignore-unfixed'] : []),
+    '--list-all-pkgs',
+    '--cache-dir',
+    env.trivyCacheDir,
+    fsDir,
+  ];
+  const res = await runProcess(env.trivyBin, args, 10 * 60 * 1000, signal);
 
   if (res.code !== 0) {
     const detail = (res.stderr || res.stdout).trim();
@@ -452,25 +462,54 @@ export async function runTrivyImage(
   imageRef: string,
   onLog?: (line: string) => void,
   signal?: AbortSignal,
+  ignoreUnfixed = true,
 ): Promise<TrivyScanOutcome> {
-  onLog?.(`[trivy] Scanning Docker image ${imageRef}...`);
+  const parsedRef = parseDockerImageRef(imageRef);
+  const credential = !parsedRef.isLocalOnly
+    ? resolveRegistryCredential(parsedRef.registry)
+    : null;
+
+  if (credential) {
+    onLog?.(
+      `[trivy] Scanning Docker image ${imageRef} using stored ${credential.registry} credentials (${credential.username})${ignoreUnfixed ? ' (fixable only)' : ''}...`,
+    );
+  } else {
+    onLog?.(
+      `[trivy] Scanning Docker image ${imageRef}${ignoreUnfixed ? ' (fixable only)' : ''}...`,
+    );
+  }
+
+  const args = [
+    'image',
+    ...COMMON_SCAN_FLAGS,
+    ...(ignoreUnfixed ? ['--ignore-unfixed'] : []),
+    '--cache-dir',
+    env.trivyCacheDir,
+    imageRef,
+  ];
+  const extraEnv = credential
+    ? {
+        TRIVY_USERNAME: credential.username,
+        TRIVY_PASSWORD: credential.secret,
+      }
+    : undefined;
+  const secretsToMask = credential ? [credential.secret] : [];
+
   const res = await runProcess(
     env.trivyBin,
-    [
-      'image',
-      ...COMMON_SCAN_FLAGS,
-      '--cache-dir',
-      env.trivyCacheDir,
-      imageRef,
-    ],
+    args,
     10 * 60 * 1000,
     signal,
+    extraEnv,
+    secretsToMask,
   );
 
   if (res.code !== 0) {
-    const detail = (res.stderr || res.stdout).trim();
+    const detail = maskSecrets((res.stderr || res.stdout).trim(), secretsToMask);
     if (isLocalOrUnreachableImageError(detail)) {
-      const warning = `Image "${imageRef}" could not be pulled from a public registry (likely locally built or private registry credentials required).`;
+      const warning = credential
+        ? `Image "${imageRef}" could not be pulled from ${credential.registry} (check token permissions or image visibility).`
+        : `Image "${imageRef}" could not be pulled from a public registry (likely locally built or private registry credentials required in Settings).`;
       onLog?.(`[warn] ${warning}`);
       return {
         findings: [],
@@ -479,7 +518,12 @@ export async function runTrivyImage(
         detectedOs: null,
       };
     }
-    throw new Error(`Trivy image scan failed for ${imageRef}: ${detail || `exit code ${res.code}`}`);
+    throw new Error(
+      maskSecrets(
+        `Trivy image scan failed for ${imageRef}: ${detail || `exit code ${res.code}`}`,
+        secretsToMask,
+      ),
+    );
   }
 
   const parsed = parseTrivyReport(res.stdout);

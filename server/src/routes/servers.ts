@@ -206,6 +206,12 @@ serversRouter.post('/:id/test-connection', async (req, res, next) => {
         dockerAvailable: result.ok
           ? result.dockerAvailable
           : existing.dockerAvailable,
+        rebootRequired: result.ok
+          ? result.rebootRequired
+          : existing.rebootRequired,
+        rebootRequiredPkgsJson: result.ok
+          ? JSON.stringify(result.rebootRequiredPkgs)
+          : existing.rebootRequiredPkgsJson,
         lastError: result.ok ? null : result.message,
         lastTestedAt: now,
         updatedAt: now,

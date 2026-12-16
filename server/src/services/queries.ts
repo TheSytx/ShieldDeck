@@ -1,6 +1,7 @@
 import { desc, eq } from 'drizzle-orm';
 import {
   normalizeSeverity,
+  type AffectedPackage,
   type ScanDto,
   type ScanStatus,
   type ScanTrigger,
@@ -31,6 +32,7 @@ export function emptySeverityCounts(): SeverityCounts {
     low: 0,
     unknown: 0,
     fixable: 0,
+    kev: 0,
     total: 0,
   };
 }
@@ -39,6 +41,7 @@ export function addToCounts(
   counts: SeverityCounts,
   severity: string,
   isFixable: boolean,
+  isKev = false,
 ): void {
   const norm = normalizeSeverity(severity);
   if (norm === 'CRITICAL') counts.critical += 1;
@@ -48,7 +51,52 @@ export function addToCounts(
   else counts.unknown += 1;
 
   if (isFixable) counts.fixable += 1;
+  if (isKev) counts.kev += 1;
   counts.total += 1;
+}
+
+export function parseStringArray(raw: string | null | undefined): string[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((x): x is string => typeof x === 'string')
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+export function parseAffectedPackages(
+  raw: string | null | undefined,
+  fallback: AffectedPackage,
+): AffectedPackage[] {
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        const cleaned = parsed
+          .filter(
+            (item): item is AffectedPackage =>
+              Boolean(item) && typeof item.pkgName === 'string',
+          )
+          .map((item) => ({
+            pkgName: item.pkgName,
+            installedVersion:
+              typeof item.installedVersion === 'string'
+                ? item.installedVersion
+                : fallback.installedVersion,
+            fixedVersion:
+              typeof item.fixedVersion === 'string' ? item.fixedVersion : null,
+            pkgPath: typeof item.pkgPath === 'string' ? item.pkgPath : null,
+          }));
+        if (cleaned.length > 0) return cleaned;
+      }
+    } catch {
+      // Fall back to single package representation
+    }
+  }
+  return [fallback];
 }
 
 export function parseTargetMetadata(raw: string | null): TargetMetadata {
@@ -110,17 +158,28 @@ export function listServersWithStats(): ServerDto[] {
       pkgName: vulnerabilities.pkgName,
       severity: vulnerabilities.severity,
       isFixable: vulnerabilities.isFixable,
+      isKev: vulnerabilities.isKev,
     })
     .from(vulnerabilities)
     .where(eq(vulnerabilities.status, 'open'))
     .all();
   const ignores = listAllIgnoreRules();
 
-  const targetCounts = new Map<number, { total: number; pinned: number }>();
+  const targetCounts = new Map<
+    number,
+    { total: number; pinned: number; updatesAvailable: number }
+  >();
   for (const t of targetRows) {
-    const entry = targetCounts.get(t.serverId) ?? { total: 0, pinned: 0 };
+    const entry = targetCounts.get(t.serverId) ?? {
+      total: 0,
+      pinned: 0,
+      updatesAvailable: 0,
+    };
     entry.total += 1;
     if (t.pinned) entry.pinned += 1;
+    if (t.type === 'docker' && t.updateAvailable === true) {
+      entry.updatesAvailable += 1;
+    }
     targetCounts.set(t.serverId, entry);
   }
 
@@ -128,12 +187,16 @@ export function listServersWithStats(): ServerDto[] {
   for (const v of openVulns) {
     if (matchIgnoreRule(v, ignores)) continue;
     const entry = vulnCounts.get(v.serverId) ?? emptySeverityCounts();
-    addToCounts(entry, v.severity, v.isFixable);
+    addToCounts(entry, v.severity, v.isFixable, v.isKev);
     vulnCounts.set(v.serverId, entry);
   }
 
   return serverRows.map((s) => {
-    const tStats = targetCounts.get(s.id) ?? { total: 0, pinned: 0 };
+    const tStats = targetCounts.get(s.id) ?? {
+      total: 0,
+      pinned: 0,
+      updatesAvailable: 0,
+    };
     return {
       id: s.id,
       name: s.name,
@@ -146,6 +209,10 @@ export function listServersWithStats(): ServerDto[] {
       osName: s.osName ?? null,
       osId: s.osId ?? null,
       osVersion: s.osVersion ?? null,
+      activeKernel: s.activeKernel ?? null,
+      unusedKernels: parseStringArray(s.unusedKernelsJson),
+      rebootRequired: Boolean(s.rebootRequired),
+      rebootRequiredPkgs: parseStringArray(s.rebootRequiredPkgsJson),
       dockerAvailable: s.dockerAvailable,
       scheduleEnabled: s.scheduleEnabled,
       scheduleCron: s.scheduleCron ?? null,
@@ -158,6 +225,7 @@ export function listServersWithStats(): ServerDto[] {
       updatedAt: s.updatedAt,
       targetCount: tStats.total,
       pinnedTargetCount: tStats.pinned,
+      updatesAvailableCount: tStats.updatesAvailable,
       counts: vulnCounts.get(s.id) ?? emptySeverityCounts(),
     };
   });
@@ -185,6 +253,7 @@ export function listTargetsWithStats(filterServerId?: number): TargetDto[] {
       pkgName: vulnerabilities.pkgName,
       severity: vulnerabilities.severity,
       isFixable: vulnerabilities.isFixable,
+      isKev: vulnerabilities.isKev,
     })
     .from(vulnerabilities)
     .where(eq(vulnerabilities.status, 'open'))
@@ -195,7 +264,7 @@ export function listTargetsWithStats(filterServerId?: number): TargetDto[] {
   for (const v of openVulns) {
     if (matchIgnoreRule(v, ignores)) continue;
     const entry = countMap.get(v.targetId) ?? emptySeverityCounts();
-    addToCounts(entry, v.severity, v.isFixable);
+    addToCounts(entry, v.severity, v.isFixable, v.isKev);
     countMap.set(v.targetId, entry);
   }
 
@@ -215,6 +284,16 @@ export function listTargetsWithStats(filterServerId?: number): TargetDto[] {
       lastScanStatus: (t.lastScanStatus as TargetScanStatus | null) ?? null,
       lastScanError: t.lastScanError ?? null,
       lastScannedAt: t.lastScannedAt ?? null,
+      localDigest: t.localDigest ?? null,
+      remoteDigest: t.remoteDigest ?? null,
+      updateAvailable:
+        t.updateAvailable === null || t.updateAvailable === undefined
+          ? null
+          : Boolean(t.updateAvailable),
+      updateCheckedAt: t.updateCheckedAt ?? null,
+      composeWorkDir: t.composeWorkDir ?? null,
+      composeService: t.composeService ?? null,
+      imageArch: t.imageArch ?? null,
       createdAt: t.createdAt,
       updatedAt: t.updatedAt,
       counts: countMap.get(t.id) ?? emptySeverityCounts(),

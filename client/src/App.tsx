@@ -1,6 +1,8 @@
 import { Navigate, Route, Routes } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { BrandLogoMark } from '@/components/brand-logo';
 import { AppShell } from '@/components/layout/app-shell';
+import { Spinner } from '@/components/ui/spinner';
 import { api } from '@/lib/api';
 import { useLiveEvents } from '@/lib/sse-client';
 import { AnalyticsPage } from '@/pages/analytics-page';
@@ -35,10 +37,16 @@ export function App() {
     },
   });
 
-  if (authQuery.isLoading) {
+  if (authQuery.isLoading || !authQuery.data) {
     return (
-      <div className="flex h-screen items-center justify-center bg-[#09090b] text-xs text-zinc-400">
-        Loading ShieldDeck...
+      <div className="flex min-h-screen flex-col items-center justify-center gap-3 bg-[#09090b]">
+        <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-[#222226] bg-[#141417]">
+          <BrandLogoMark className="h-7 w-7" />
+        </div>
+        <div className="flex items-center gap-2 text-xs text-zinc-400">
+          <Spinner className="h-3.5 w-3.5 text-[#05d7a0]" />
+          <span>Starting ShieldDeck...</span>
+        </div>
       </div>
     );
   }

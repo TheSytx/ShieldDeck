@@ -7,9 +7,12 @@ import {
   ExternalLink,
   KeyRound,
   RefreshCw,
+  ShieldCheck,
   Tag,
 } from 'lucide-react';
+import { RegistryCredentialsCard } from '@/components/registry-credentials-card';
 import { Button } from '@/components/ui/button';
+import { LoadingSpinner } from '@/components/ui/loading-spinner';
 import { Spinner } from '@/components/ui/spinner';
 import {
   Card,
@@ -40,6 +43,7 @@ export function SettingsPage() {
 
   const [globalEnabled, setGlobalEnabled] = React.useState(false);
   const [globalCron, setGlobalCron] = React.useState('0 3 * * *');
+  const [ignoreUnfixedCves, setIgnoreUnfixedCves] = React.useState(true);
   const [retentionDays, setRetentionDays] = React.useState('90');
 
   const [currentPassword, setCurrentPassword] = React.useState('');
@@ -50,6 +54,7 @@ export function SettingsPage() {
     if (!settingsQuery.data) return;
     setGlobalEnabled(settingsQuery.data.globalScheduleEnabled);
     setGlobalCron(settingsQuery.data.globalScheduleCron);
+    setIgnoreUnfixedCves(settingsQuery.data.ignoreUnfixedCves);
     setRetentionDays(String(settingsQuery.data.retentionDays));
   }, [settingsQuery.data]);
 
@@ -58,6 +63,7 @@ export function SettingsPage() {
       api.settings.update({
         globalScheduleEnabled: globalEnabled,
         globalScheduleCron: globalCron.trim(),
+        ignoreUnfixedCves,
         retentionDays: Number(retentionDays) || 90,
       }),
     onSuccess: () => {
@@ -65,13 +71,41 @@ export function SettingsPage() {
       toast({
         variant: 'success',
         title: 'Settings saved',
-        description: 'Global scheduler reloaded.',
+        description: 'Scan policy and global scheduler updated.',
       });
     },
     onError: (err) => {
       toast({
         variant: 'error',
         title: 'Failed to save settings',
+        description: err instanceof Error ? err.message : 'Request failed',
+      });
+    },
+  });
+
+  const toggleIgnoreUnfixedMutation = useMutation({
+    mutationFn: (enabled: boolean) =>
+      api.settings.update({ ignoreUnfixedCves: enabled }),
+    onSuccess: (updated) => {
+      setIgnoreUnfixedCves(updated.ignoreUnfixedCves);
+      queryClient.setQueryData(['settings'], updated);
+      toast({
+        variant: 'success',
+        title: updated.ignoreUnfixedCves
+          ? 'Ignore Unfixed CVEs enabled'
+          : 'Ignore Unfixed CVEs disabled',
+        description: updated.ignoreUnfixedCves
+          ? 'Future scans will only record vulnerabilities with an available upstream fix.'
+          : 'Future scans will also record unfixable/deferred OS advisories.',
+      });
+    },
+    onError: (err) => {
+      if (settingsQuery.data) {
+        setIgnoreUnfixedCves(settingsQuery.data.ignoreUnfixedCves);
+      }
+      toast({
+        variant: 'error',
+        title: 'Failed to update scan policy',
         description: err instanceof Error ? err.message : 'Request failed',
       });
     },
@@ -138,6 +172,26 @@ export function SettingsPage() {
   const version = versionQuery.data;
   const settings = settingsQuery.data;
 
+  if (settingsQuery.isLoading || !settings) {
+    return (
+      <div className="space-y-5">
+        <div>
+          <h1 className="text-xl font-semibold tracking-tight text-zinc-100">
+            Settings
+          </h1>
+          <p className="mt-0.5 text-xs text-zinc-400">
+            Configure scan policy, global scheduled scans, central Trivy & CISA KEV feeds, account security, and version updates.
+          </p>
+        </div>
+        <Card>
+          <CardContent className="p-0">
+            <LoadingSpinner label="Loading settings..." className="py-24" />
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-5">
       <div>
@@ -145,9 +199,47 @@ export function SettingsPage() {
           Settings
         </h1>
         <p className="mt-0.5 text-xs text-zinc-400">
-          Configure global scheduled scans, central Trivy database cache, account security, and version updates.
+          Configure scan policy, global scheduled scans, central Trivy & CISA KEV feeds, account security, and version updates.
         </p>
       </div>
+
+      {/* Scan Policy */}
+      <Card>
+        <CardHeader>
+          <div className="flex items-center gap-2">
+            <ShieldCheck className="h-4 w-4 text-[#05d7a0]" />
+            <div>
+              <CardTitle>Scan Policy</CardTitle>
+              <CardDescription>
+                Control noise filtering and vulnerability recording behavior during Trivy scans.
+              </CardDescription>
+            </div>
+          </div>
+        </CardHeader>
+        <CardContent>
+          <div className="flex items-center justify-between gap-4 rounded-md border border-[#222226] bg-[#09090b] px-3.5 py-3">
+            <div className="space-y-0.5">
+              <p className="text-xs font-medium text-zinc-200">
+                Ignore Unfixed CVEs
+              </p>
+              <p className="text-[11px] text-zinc-400">
+                Only record vulnerabilities that have an available upstream fix. Disable to also track unfixable/deferred OS advisories.
+              </p>
+            </div>
+            <Switch
+              checked={ignoreUnfixedCves}
+              disabled={toggleIgnoreUnfixedMutation.isPending}
+              onCheckedChange={(checked) => {
+                setIgnoreUnfixedCves(checked);
+                toggleIgnoreUnfixedMutation.mutate(checked);
+              }}
+            />
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* Private Registry Credentials */}
+      <RegistryCredentialsCard />
 
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
         {/* Global Cron Scheduler */}
@@ -264,7 +356,15 @@ export function SettingsPage() {
               <div className="flex items-center justify-between gap-4">
                 <span className="shrink-0 text-zinc-400">Cache Directory</span>
                 <span className="truncate font-mono text-[11px] text-zinc-400">
-                  {settings?.trivyCacheDir ?? '/app/data/trivy-cache'}
+                  {settings.trivyCacheDir ?? '/app/data/trivy-cache'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between border-t border-[#222226] pt-2">
+                <span className="text-zinc-400">CISA KEV Catalog</span>
+                <span className="font-mono text-zinc-200">
+                  {settings.cisaKevCount > 0
+                    ? `${settings.cisaKevCount} CVEs (${formatDateTime(settings.cisaKevUpdatedAt)})`
+                    : 'Syncing in background...'}
                 </span>
               </div>
             </div>

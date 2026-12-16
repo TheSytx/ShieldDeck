@@ -377,6 +377,53 @@ export function parseOsRelease(raw: string): {
   };
 }
 
+export interface RebootRequiredStatus {
+  rebootRequired: boolean;
+  rebootRequiredPkgs: string[];
+}
+
+export async function detectRebootRequired(
+  client: Ssh2Client,
+  signal?: AbortSignal,
+): Promise<RebootRequiredStatus> {
+  const script = [
+    'if [ -f /var/run/reboot-required ]; then',
+    '  echo "__REBOOT_REQUIRED__"',
+    '  if [ -f /var/run/reboot-required.pkgs ]; then',
+    '    cat /var/run/reboot-required.pkgs 2>/dev/null || true',
+    '  fi',
+    'elif command -v needs-restarting >/dev/null 2>&1; then',
+    '  if ! needs-restarting -r >/dev/null 2>&1; then',
+    '    echo "__REBOOT_REQUIRED__"',
+    '  fi',
+    'fi',
+  ].join('\n');
+
+  try {
+    const res = await execCommand(client, script, 10_000, signal);
+    const lines = res.stdout
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const rebootRequired = lines.includes('__REBOOT_REQUIRED__');
+    if (!rebootRequired) {
+      return { rebootRequired: false, rebootRequiredPkgs: [] };
+    }
+    const pkgs = Array.from(
+      new Set(lines.filter((l) => l !== '__REBOOT_REQUIRED__')),
+    ).slice(0, 50);
+    return { rebootRequired: true, rebootRequiredPkgs: pkgs };
+  } catch (err) {
+    if (
+      signal?.aborted ||
+      (err instanceof Error && err.message === '__SCAN_CANCELLED__')
+    ) {
+      throw err;
+    }
+    return { rebootRequired: false, rebootRequiredPkgs: [] };
+  }
+}
+
 export async function testSshConnection(
   config: SshConnectionConfig,
 ): Promise<SshTestResult> {
@@ -390,6 +437,7 @@ export async function testSshConnection(
         "docker version --format '{{.Server.Version}}' 2>/dev/null || true",
         10000,
       );
+      const rebootStatus = await detectRebootRequired(client);
 
       const parsedOs = parseOsRelease(osRes.stdout);
       const dockerVersion = dockerRes.stdout.trim() || null;
@@ -405,6 +453,8 @@ export async function testSshConnection(
         kernel: kernelRes.stdout.trim() || null,
         dockerAvailable,
         dockerVersion,
+        rebootRequired: rebootStatus.rebootRequired,
+        rebootRequiredPkgs: rebootStatus.rebootRequiredPkgs,
         message: dockerAvailable
           ? `Connected in ${latencyMs}ms (${parsedOs.osName ?? 'Linux'}, Docker ${dockerVersion})`
           : `Connected in ${latencyMs}ms (${parsedOs.osName ?? 'Linux'}, Docker unavailable)`,
@@ -423,6 +473,8 @@ export async function testSshConnection(
       kernel: null,
       dockerAvailable: false,
       dockerVersion: null,
+      rebootRequired: false,
+      rebootRequiredPkgs: [],
       message,
     };
   }

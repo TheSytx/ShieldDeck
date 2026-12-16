@@ -12,7 +12,9 @@ import { ScanStatusBadge } from '@/components/severity-badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
+import { LoadingSpinner } from '@/components/ui/loading-spinner';
 import { Spinner } from '@/components/ui/spinner';
+import { InfoTooltip } from '@/components/ui/tooltip';
 import {
   Select,
   SelectContent,
@@ -122,9 +124,9 @@ export function ScansPage() {
         </Card>
       )}
 
-      {/* Standardized h-9 Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5">
-        <div className="w-48">
+      {/* Standardized h-9 Fixed-Width Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="w-[180px] shrink-0">
           <Select value={serverFilter} onValueChange={setServerFilter}>
             <SelectTrigger>
               <SelectValue placeholder="All Servers" />
@@ -159,10 +161,10 @@ export function ScansPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-[#222226]">
-              {scansQuery.isLoading ? (
+              {scansQuery.isLoading || !scansQuery.data ? (
                 <tr>
-                  <td colSpan={9} className="px-4 py-10 text-center text-zinc-500">
-                    Loading scan history...
+                  <td colSpan={9} className="px-4 py-6">
+                    <LoadingSpinner label="Loading scan history..." />
                   </td>
                 </tr>
               ) : scans.length === 0 ? (
@@ -264,30 +266,34 @@ export function ScansPage() {
                             <Link to={`/scans/${scan.id}`}>Logs</Link>
                           </Button>
                           {isActive ? (
-                            <Button
-                              size="icon-sm"
-                              variant="ghost"
-                              className="h-7 w-7 border border-transparent text-red-400 hover:border-red-500/40 hover:bg-red-500/15 hover:text-red-300"
-                              title="Cancel scan"
-                              disabled={cancellingId === scan.id}
-                              onClick={() => cancelMutation.mutate(scan.id)}
-                            >
-                              {cancellingId === scan.id ? (
-                                <Spinner className="h-3.5 w-3.5 text-red-400" />
-                              ) : (
-                                <StopCircle className="h-3.5 w-3.5" />
-                              )}
-                            </Button>
+                            <InfoTooltip content="Cancel scan">
+                              <Button
+                                size="icon-sm"
+                                variant="ghost"
+                                className="h-7 w-7 border border-transparent text-red-400 hover:border-red-500/40 hover:bg-red-500/15 hover:text-red-300"
+                                aria-label="Cancel scan"
+                                disabled={cancellingId === scan.id}
+                                onClick={() => cancelMutation.mutate(scan.id)}
+                              >
+                                {cancellingId === scan.id ? (
+                                  <Spinner className="h-3.5 w-3.5 text-red-400" />
+                                ) : (
+                                  <StopCircle className="h-3.5 w-3.5" />
+                                )}
+                              </Button>
+                            </InfoTooltip>
                           ) : (
-                            <Button
-                              size="icon-sm"
-                              variant="ghost"
-                              className="h-7 w-7 border border-transparent text-zinc-500 hover:border-red-500/30 hover:bg-red-500/10 hover:text-red-400"
-                              title="Delete scan"
-                              onClick={() => setScanToDelete(scan)}
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </Button>
+                            <InfoTooltip content="Delete scan">
+                              <Button
+                                size="icon-sm"
+                                variant="ghost"
+                                className="h-7 w-7 border border-transparent text-zinc-500 hover:border-red-500/30 hover:bg-red-500/10 hover:text-red-400"
+                                aria-label="Delete scan"
+                                onClick={() => setScanToDelete(scan)}
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </Button>
+                            </InfoTooltip>
                           )}
                         </div>
                       </td>

@@ -3,21 +3,30 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
+  ArrowUp,
   ArrowUpDown,
+  Ban,
   ChevronDown,
   Crosshair,
+  Info,
   Plus,
   Radar,
+  RefreshCw,
   Search,
   Trash2,
 } from 'lucide-react';
 import type { TargetDto, TargetLayer } from '@shielddeck/shared';
 import { LayerBadge } from '@/components/layer-badge';
-import { TargetStatusBadge } from '@/components/severity-badge';
+import {
+  ExcludedTargetBadge,
+  TargetStatusBadge,
+} from '@/components/severity-badge';
 import { TargetModal } from '@/components/target-modal';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
+import { LoadingSpinner } from '@/components/ui/loading-spinner';
+import { Spinner } from '@/components/ui/spinner';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -35,6 +44,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
+import { InfoTooltip } from '@/components/ui/tooltip';
 import { useToast } from '@/components/ui/toast';
 import { api } from '@/lib/api';
 import { cn, formatRelativeTime } from '@/lib/utils';
@@ -56,6 +66,7 @@ export function TargetsPage() {
   const initialServer = searchParams.get('serverId') || 'all';
   const [serverFilter, setServerFilter] = React.useState(initialServer);
   const [layerFilter, setLayerFilter] = React.useState<'all' | TargetLayer>('all');
+  const [updatesOnly, setUpdatesOnly] = React.useState(false);
   const [search, setSearch] = React.useState('');
   const [sortBy, setSortBy] = React.useState<TargetSort>('risk');
   const [modalOpen, setModalOpen] = React.useState(false);
@@ -126,6 +137,39 @@ export function TargetsPage() {
     },
   });
 
+  const checkUpdatesMutation = useMutation({
+    mutationFn: () =>
+      api.targets.checkUpdates(
+        serverFilter !== 'all' ? Number(serverFilter) : undefined,
+      ),
+    onSuccess: (res) => {
+      queryClient.invalidateQueries({ queryKey: ['targets'] });
+      queryClient.invalidateQueries({ queryKey: ['servers'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+      queryClient.invalidateQueries({ queryKey: ['vulnerabilities'] });
+      const { summary } = res;
+      toast({
+        variant: summary.updatesAvailable > 0 ? 'info' : 'success',
+        title:
+          summary.updatesAvailable > 0
+            ? `${summary.updatesAvailable} Docker image update(s) available`
+            : 'Docker images are up to date',
+        description: `Checked ${summary.checked} image(s) · ${summary.upToDate} up to date${
+          summary.skippedLocal > 0
+            ? ` · ${summary.skippedLocal} local build(s) skipped`
+            : ''
+        }`,
+      });
+    },
+    onError: (err) => {
+      toast({
+        variant: 'error',
+        title: 'Update check failed',
+        description: err instanceof Error ? err.message : 'Request failed',
+      });
+    },
+  });
+
   const filteredTargets = React.useMemo(() => {
     const list = targetsQuery.data?.targets ?? [];
     const q = search.trim().toLowerCase();
@@ -134,8 +178,9 @@ export function TargetsPage() {
         return false;
       }
       if (layerFilter !== 'all' && t.type !== layerFilter) return false;
+      if (updatesOnly && t.updateAvailable !== true) return false;
       if (q) {
-        const hay = `${t.name} ${t.identifier} ${t.serverName}`.toLowerCase();
+        const hay = `${t.name} ${t.identifier} ${t.serverName} ${t.composeWorkDir ?? ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -151,25 +196,95 @@ export function TargetsPage() {
       return rB - rA || a.name.localeCompare(b.name);
     });
     return out;
-  }, [targetsQuery.data, serverFilter, layerFilter, search, sortBy]);
+  }, [targetsQuery.data, serverFilter, layerFilter, updatesOnly, search, sortBy]);
+
+  const totalUpdatesAvailable = React.useMemo(() => {
+    const list = targetsQuery.data?.targets ?? [];
+    return list.filter((t) => {
+      if (serverFilter !== 'all' && String(t.serverId) !== serverFilter) {
+        return false;
+      }
+      return t.type === 'docker' && t.updateAvailable === true;
+    }).length;
+  }, [targetsQuery.data, serverFilter]);
+
+  const bulkExcludeMutation = useMutation({
+    mutationFn: async (targetsToExclude: TargetDto[]) => {
+      await Promise.all(
+        targetsToExclude.map((t) => api.targets.togglePin(t.id, false)),
+      );
+      return targetsToExclude.length;
+    },
+    onSuccess: (count) => {
+      queryClient.invalidateQueries({ queryKey: ['targets'] });
+      queryClient.invalidateQueries({ queryKey: ['servers'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+      toast({
+        variant: 'info',
+        title: `Excluded ${count} failing target(s)`,
+        description: 'They will be skipped during future scans.',
+      });
+    },
+    onError: (err) => {
+      toast({
+        variant: 'error',
+        title: 'Failed to exclude targets',
+        description: err instanceof Error ? err.message : 'Request failed',
+      });
+    },
+  });
+
+  const isFailingActiveTarget = (t: TargetDto) =>
+    t.pinned &&
+    (t.lastScanStatus === 'warning' ||
+      t.lastScanStatus === 'failed' ||
+      Boolean(t.lastScanError));
+
+  const failingPinnedTargets = React.useMemo(
+    () => filteredTargets.filter(isFailingActiveTarget),
+    [filteredTargets],
+  );
 
   const servers = serversQuery.data?.servers ?? [];
 
   return (
     <div className="space-y-5">
-      <div>
-        <h1 className="text-xl font-semibold tracking-tight text-zinc-100">
-          Scan Targets
-        </h1>
-        <p className="mt-0.5 text-xs text-zinc-400">
-          Pin or unpin discovered OS packages, Docker images, and Node.js projects, or add custom targets manually.
-        </p>
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h1 className="text-xl font-semibold tracking-tight text-zinc-100">
+            Scan Targets
+          </h1>
+          <p className="mt-0.5 text-xs text-zinc-400">
+            Pin or unpin discovered OS packages, Docker images, and Node.js projects, or check upstream Docker image updates.
+          </p>
+        </div>
+
+        {totalUpdatesAvailable > 0 && (
+          <InfoTooltip content="Click to filter targets with available Docker image updates">
+            <button
+              type="button"
+              onClick={() => setUpdatesOnly((prev) => !prev)}
+              className={cn(
+                'inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition-colors',
+                updatesOnly
+                  ? 'border-[#05d7a0] bg-emerald-500/20 text-[#05d7a0]'
+                  : 'border-emerald-500/35 bg-emerald-500/10 text-[#05d7a0] hover:border-emerald-400/60 hover:bg-emerald-500/15',
+              )}
+            >
+              <ArrowUp className="h-3.5 w-3.5 shrink-0" />
+              <span>
+                {totalUpdatesAvailable} image{' '}
+                {totalUpdatesAvailable === 1 ? 'update' : 'updates'} available
+              </span>
+            </button>
+          </InfoTooltip>
+        )}
       </div>
 
-      {/* Standardized h-9 Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <div className="relative w-60">
+      {/* Standardized h-9 Fixed-Width Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative w-[210px] shrink-0">
             <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-zinc-500" />
             <Input
               value={search}
@@ -179,7 +294,7 @@ export function TargetsPage() {
             />
           </div>
 
-          <div className="w-44">
+          <div className="w-[156px] shrink-0">
             <Select
               value={serverFilter}
               onValueChange={(v) => {
@@ -204,7 +319,7 @@ export function TargetsPage() {
           </div>
 
           {/* Segmented Layer Filter (h-9) */}
-          <div className="inline-flex h-9 items-center rounded-md border border-[#222226] bg-[#09090b] p-0.5">
+          <div className="inline-flex h-9 shrink-0 items-center whitespace-nowrap rounded-md border border-[#222226] bg-[#09090b] p-0.5">
             {(
               [
                 { id: 'all', label: 'All' },
@@ -218,7 +333,7 @@ export function TargetsPage() {
                 type="button"
                 onClick={() => setLayerFilter(opt.id)}
                 className={cn(
-                  'h-full rounded px-2.5 text-xs font-medium transition-colors',
+                  'h-full cursor-pointer rounded px-2.5 text-xs font-medium transition-colors',
                   layerFilter === opt.id
                     ? 'bg-[#18181b] text-[#05d7a0]'
                     : 'text-zinc-400 hover:text-zinc-200',
@@ -233,11 +348,13 @@ export function TargetsPage() {
             <DropdownMenuTrigger asChild>
               <Button
                 variant="outline"
-                className="group h-9 gap-2 text-xs font-normal"
+                className="group h-9 w-[172px] shrink-0 justify-between gap-1.5 px-2.5 text-xs font-normal"
               >
-                <ArrowUpDown className="h-3.5 w-3.5 text-zinc-400" />
-                <span>Sort: {SORT_LABELS[sortBy]}</span>
-                <ChevronDown className="h-3.5 w-3.5 text-zinc-400 transition-transform duration-200 group-data-[state=open]:rotate-180 group-data-[state=open]:text-[#05d7a0]" />
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <ArrowUpDown className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
+                  <span className="truncate">Sort: {SORT_LABELS[sortBy]}</span>
+                </span>
+                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-zinc-400 transition-transform duration-200 group-data-[state=open]:rotate-180 group-data-[state=open]:text-[#05d7a0]" />
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="start">
@@ -260,14 +377,44 @@ export function TargetsPage() {
           </DropdownMenu>
         </div>
 
-        <Button
-          className="h-9"
-          disabled={servers.length === 0}
-          onClick={() => setModalOpen(true)}
-        >
-          <Plus className="h-4 w-4" />
-          Add Custom Target
-        </Button>
+        <div className="flex shrink-0 items-center gap-2">
+          <Button
+            variant="secondary"
+            className="h-9 shrink-0 whitespace-nowrap"
+            disabled={servers.length === 0 || checkUpdatesMutation.isPending}
+            onClick={() => checkUpdatesMutation.mutate()}
+          >
+            {checkUpdatesMutation.isPending ? (
+              <Spinner className="h-3.5 w-3.5 text-[#05d7a0]" />
+            ) : (
+              <RefreshCw className="h-3.5 w-3.5 shrink-0 text-[#05d7a0]" />
+            )}
+            Check Updates
+          </Button>
+          {failingPinnedTargets.length > 1 && (
+            <Button
+              variant="outline"
+              className="h-9 shrink-0 whitespace-nowrap border-amber-500/35 bg-amber-500/10 text-amber-300 hover:border-amber-400/60 hover:bg-amber-500/20 hover:text-amber-200"
+              disabled={bulkExcludeMutation.isPending}
+              onClick={() => bulkExcludeMutation.mutate(failingPinnedTargets)}
+            >
+              {bulkExcludeMutation.isPending ? (
+                <Spinner className="h-3.5 w-3.5 text-amber-300" />
+              ) : (
+                <Ban className="h-3.5 w-3.5 shrink-0" />
+              )}
+              Exclude Failing ({failingPinnedTargets.length})
+            </Button>
+          )}
+          <Button
+            className="h-9 shrink-0 whitespace-nowrap"
+            disabled={servers.length === 0}
+            onClick={() => setModalOpen(true)}
+          >
+            <Plus className="h-4 w-4" />
+            Add Custom Target
+          </Button>
+        </div>
       </div>
 
       {/* Targets Table */}
@@ -287,10 +434,10 @@ export function TargetsPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-[#222226]">
-              {targetsQuery.isLoading ? (
+              {targetsQuery.isLoading || !targetsQuery.data ? (
                 <tr>
-                  <td colSpan={8} className="px-4 py-10 text-center text-zinc-500">
-                    Loading targets...
+                  <td colSpan={8} className="px-4 py-6">
+                    <LoadingSpinner label="Loading targets..." />
                   </td>
                 </tr>
               ) : filteredTargets.length === 0 ? (
@@ -306,10 +453,15 @@ export function TargetsPage() {
                   </td>
                 </tr>
               ) : (
-                filteredTargets.map((target) => (
+                filteredTargets.map((target) => {
+                  const isFailingPinned = isFailingActiveTarget(target);
+                  return (
                   <tr
                     key={target.id}
-                    className="transition-colors hover:bg-[#18181b]"
+                    className={cn(
+                      'transition-colors hover:bg-[#18181b]',
+                      !target.pinned && 'opacity-70 hover:opacity-100',
+                    )}
                   >
                     <td className="px-4 py-3">
                       <Switch
@@ -323,15 +475,72 @@ export function TargetsPage() {
                       />
                     </td>
                     <td className="px-4 py-3">
-                      <div className="max-w-xs space-y-0.5">
-                        <div className="flex items-center gap-1.5">
+                      <div className="max-w-md space-y-0.5">
+                        <div className="flex min-w-0 items-center gap-2">
                           <span className="truncate font-medium text-zinc-100">
                             {target.name}
                           </span>
+                          {target.type === 'docker' &&
+                            target.updateAvailable === true && (
+                              <InfoTooltip
+                                content={
+                                  <div className="space-y-1">
+                                    <p className="font-semibold text-[#05d7a0]">
+                                      Newer digest on registry
+                                    </p>
+                                    <div className="space-y-0.5 font-mono text-[10.5px] text-zinc-300">
+                                      <div>
+                                        Local:{' '}
+                                        <span className="text-zinc-400">
+                                          {target.localDigest?.slice(0, 19) ?? 'unknown'}
+                                        </span>
+                                      </div>
+                                      <div>
+                                        Remote:{' '}
+                                        <span className="text-[#05d7a0]">
+                                          {target.remoteDigest?.slice(0, 19) ?? 'unknown'}
+                                        </span>
+                                      </div>
+                                    </div>
+                                    {target.updateCheckedAt && (
+                                      <p className="text-[10.5px] text-zinc-500">
+                                        Checked {formatRelativeTime(target.updateCheckedAt)}
+                                      </p>
+                                    )}
+                                  </div>
+                                }
+                              >
+                                <span className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-full border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium leading-none text-[#05d7a0]">
+                                  <ArrowUp className="h-2.5 w-2.5 shrink-0" />
+                                  Update available
+                                </span>
+                              </InfoTooltip>
+                            )}
                           {target.manual && (
-                            <span className="rounded border border-[#222226] bg-[#09090b] px-1 py-0.5 text-[9px] uppercase text-zinc-400">
+                            <span className="shrink-0 rounded border border-[#222226] bg-[#09090b] px-1 py-0.5 text-[9px] uppercase text-zinc-400">
                               Manual
                             </span>
+                          )}
+                          {!target.pinned && target.lastScanError && (
+                            <InfoTooltip
+                              content={
+                                <div className="space-y-1">
+                                  <p className="font-semibold text-zinc-200">
+                                    Previous scan note
+                                  </p>
+                                  <p className="text-[11px] text-zinc-400">
+                                    {target.lastScanError}
+                                  </p>
+                                </div>
+                              }
+                            >
+                              <span
+                                aria-label="Previous scan note"
+                                className="inline-flex shrink-0 cursor-help items-center text-zinc-500 transition-colors hover:text-zinc-300"
+                              >
+                                <Info className="h-3.5 w-3.5 shrink-0" />
+                              </span>
+                            </InfoTooltip>
                           )}
                         </div>
                         <p className="truncate font-mono text-[11px] text-zinc-500">
@@ -339,12 +548,31 @@ export function TargetsPage() {
                           {target.metadata.lockfile
                             ? ` (${target.metadata.lockfile})`
                             : ''}
+                          {target.composeWorkDir
+                            ? ` · ${target.composeWorkDir}`
+                            : ''}
                         </p>
-                        {target.lastScanError && (
-                          <p className="flex items-center gap-1 text-[11px] text-amber-400">
+                        {target.pinned && target.lastScanError && (
+                          <div className="flex items-center gap-1.5 pt-0.5 text-[11px] text-amber-400">
                             <AlertTriangle className="h-3 w-3 shrink-0" />
-                            <span className="truncate">{target.lastScanError}</span>
-                          </p>
+                            <InfoTooltip content={target.lastScanError}>
+                              <span className="min-w-0 flex-1 truncate cursor-help">
+                                {target.lastScanError}
+                              </span>
+                            </InfoTooltip>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                togglePinMutation.mutate({
+                                  id: target.id,
+                                  pinned: false,
+                                })
+                              }
+                              className="shrink-0 cursor-pointer rounded border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-300 transition-colors hover:border-amber-400/60 hover:bg-amber-500/20 hover:text-amber-200"
+                            >
+                              Exclude
+                            </button>
+                          </div>
                         )}
                       </div>
                     </td>
@@ -355,7 +583,11 @@ export function TargetsPage() {
                       <LayerBadge layer={target.type} />
                     </td>
                     <td className="px-4 py-3">
-                      <TargetStatusBadge status={target.lastScanStatus} />
+                      {!target.pinned ? (
+                        <ExcludedTargetBadge />
+                      ) : (
+                        <TargetStatusBadge status={target.lastScanStatus} />
+                      )}
                     </td>
                     <td className="px-4 py-3 font-mono text-[11px]">
                       {target.counts.total === 0 ? (
@@ -366,7 +598,7 @@ export function TargetsPage() {
                           onClick={() =>
                             navigate(`/vulnerabilities?targetId=${target.id}`)
                           }
-                          className="inline-flex items-center gap-1.5 hover:underline"
+                          className="inline-flex cursor-pointer items-center gap-1.5 hover:underline"
                         >
                           {target.counts.critical > 0 && (
                             <span className="text-red-400">
@@ -396,6 +628,24 @@ export function TargetsPage() {
                     </td>
                     <td className="px-4 py-3 text-right">
                       <div className="inline-flex items-center gap-1">
+                        {isFailingPinned && (
+                          <InfoTooltip content="Exclude target from future scans">
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-7 border-amber-500/35 bg-amber-500/10 px-2 text-[11px] text-amber-300 hover:border-amber-400/60 hover:bg-amber-500/20 hover:text-amber-200"
+                              onClick={() =>
+                                togglePinMutation.mutate({
+                                  id: target.id,
+                                  pinned: false,
+                                })
+                              }
+                            >
+                              <Ban className="h-3 w-3" />
+                              Exclude
+                            </Button>
+                          </InfoTooltip>
+                        )}
                         <Button
                           size="sm"
                           variant="secondary"
@@ -405,19 +655,22 @@ export function TargetsPage() {
                           <Radar className="h-3 w-3 text-[#05d7a0]" />
                           Scan
                         </Button>
-                        <Button
-                          size="icon-sm"
-                          variant="ghost"
-                          className="h-7 w-7"
-                          title="Delete target"
-                          onClick={() => setTargetToDelete(target)}
-                        >
-                          <Trash2 className="h-3.5 w-3.5 text-zinc-500 hover:text-red-400" />
-                        </Button>
+                        <InfoTooltip content="Delete target">
+                          <Button
+                            size="icon-sm"
+                            variant="ghost"
+                            className="h-7 w-7 border border-transparent text-zinc-500 hover:border-red-500/30 hover:bg-red-500/10 hover:text-red-400"
+                            aria-label="Delete target"
+                            onClick={() => setTargetToDelete(target)}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </Button>
+                        </InfoTooltip>
                       </div>
                     </td>
                   </tr>
-                ))
+                  );
+                })
               )}
             </tbody>
           </table>
