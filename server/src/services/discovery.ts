@@ -13,11 +13,17 @@ import {
   inspectRemoteDockerContainers,
 } from './docker-update-checker.js';
 import {
+  persistVerifiedHostKey,
+  recordHostKeyMismatchAndAlert,
+} from './host-key.js';
+import {
+  HostKeyMismatchError,
   buildSshConfigFromEncrypted,
   detectRebootRequired,
   execCommand,
   parseOsRelease,
   withSshClient,
+  type VerifiedHostKey,
 } from './ssh-client.js';
 
 interface DiscoveredItem {
@@ -65,10 +71,10 @@ function buildNodeFindCommand(roots: string[]): string {
 
   return [
     `for root in ${existingRoots}; do`,
-    `  if [ -d "$root" ]; then`,
-    `    find "$root" -maxdepth 4 \\( -path '/var/lib/docker' -o -path '/var/lib/docker/*' -o -type d \\( ${pruneNames} \\) \\) -prune -o -type f \\( -name 'package-lock.json' -o -name 'pnpm-lock.yaml' -o -name 'yarn.lock' \\) -print 2>/dev/null;`,
+    `  if [ -d "$root" ] && [ -r "$root" ] && [ -x "$root" ]; then`,
+    `    find "$root" -maxdepth 4 \\( -path '/var/lib/docker' -o -path '/var/lib/docker/*' -o -type d \\( ${pruneNames} \\) \\) -prune -o -type f \\( -name 'package-lock.json' -o -name 'pnpm-lock.yaml' -o -name 'yarn.lock' \\) -print 2>/dev/null || true;`,
     `  fi`,
-    `done`,
+    `done; true`,
   ].join(' ');
 }
 
@@ -99,32 +105,35 @@ export async function discoverServerTargets(
   let detectedDockerAvailable = false;
   let detectedRebootRequired = server.rebootRequired;
   let detectedRebootRequiredPkgs: string[] = [];
+  let verifiedHostKey: VerifiedHostKey | null = null;
 
-  await withSshClient(
-    sshConfig,
-    async (client) => {
-      // 1. OS Packages discovery & reboot-required check
-      const osReleaseRes = await execCommand(
-        client,
-        'cat /etc/os-release 2>/dev/null || true',
-        30000,
-        signal,
-      );
-      const parsedOs = parseOsRelease(osReleaseRes.stdout);
-      detectedOsName = parsedOs.osName ?? detectedOsName;
-      detectedOsId = parsedOs.osId ?? detectedOsId;
-      detectedOsVersion = parsedOs.osVersion ?? detectedOsVersion;
+  try {
+    await withSshClient(
+      sshConfig,
+      async (client, hostKey) => {
+        verifiedHostKey = hostKey;
+        // 1. OS Packages discovery & reboot-required check
+        const osReleaseRes = await execCommand(
+          client,
+          'cat /etc/os-release 2>/dev/null || true',
+          30000,
+          signal,
+        );
+        const parsedOs = parseOsRelease(osReleaseRes.stdout);
+        detectedOsName = parsedOs.osName ?? detectedOsName;
+        detectedOsId = parsedOs.osId ?? detectedOsId;
+        detectedOsVersion = parsedOs.osVersion ?? detectedOsVersion;
 
-      const rebootStatus = await detectRebootRequired(client, signal);
-      detectedRebootRequired = rebootStatus.rebootRequired;
-      detectedRebootRequiredPkgs = rebootStatus.rebootRequiredPkgs;
+        const rebootStatus = await detectRebootRequired(client, signal);
+        detectedRebootRequired = rebootStatus.rebootRequired;
+        detectedRebootRequiredPkgs = rebootStatus.rebootRequiredPkgs;
 
-      const pkgDbCheck = await execCommand(
-        client,
-        `if [ -f /var/lib/dpkg/status ]; then echo "dpkg:/var/lib/dpkg/status"; elif [ -f /lib/apk/db/installed ]; then echo "apk:/lib/apk/db/installed"; elif [ -f /var/lib/rpm/rpmdb.sqlite ]; then echo "rpm:/var/lib/rpm/rpmdb.sqlite"; elif [ -f /var/lib/rpm/Packages ]; then echo "rpm:/var/lib/rpm/Packages"; elif [ -f /var/lib/rpm/Packages.db ]; then echo "rpm:/var/lib/rpm/Packages.db"; fi`,
-        30000,
-        signal,
-      );
+        const pkgDbCheck = await execCommand(
+          client,
+          `if [ -r /var/lib/dpkg/status ]; then echo "dpkg:/var/lib/dpkg/status"; elif [ -r /lib/apk/db/installed ]; then echo "apk:/lib/apk/db/installed"; elif [ -r /var/lib/rpm/rpmdb.sqlite ]; then echo "rpm:/var/lib/rpm/rpmdb.sqlite"; elif [ -r /var/lib/rpm/Packages ]; then echo "rpm:/var/lib/rpm/Packages"; elif [ -r /var/lib/rpm/Packages.db ]; then echo "rpm:/var/lib/rpm/Packages.db"; fi 2>/dev/null || true`,
+          30000,
+          signal,
+        );
 
     const pkgDb = pkgDbCheck.stdout.trim();
     if (
@@ -224,7 +233,7 @@ export async function discoverServerTargets(
     );
     const homeRes = await execCommand(
       client,
-      'printf "%s" "$HOME"',
+      'printf "%s" "$HOME" 2>/dev/null || true',
       10000,
       signal,
     );
@@ -285,8 +294,16 @@ export async function discoverServerTargets(
       }
     }
     },
-    signal,
-  );
+      signal,
+    );
+  } catch (err) {
+    if (err instanceof HostKeyMismatchError) {
+      await recordHostKeyMismatchAndAlert(server, err, 'discover');
+    }
+    throw err;
+  }
+
+  persistVerifiedHostKey(serverId, server, verifiedHostKey);
 
   const now = new Date().toISOString();
 

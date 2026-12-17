@@ -10,6 +10,11 @@ function resolveRawSecret(): string {
     return cachedRawSecret;
   }
 
+  if (env.demoMode) {
+    cachedRawSecret = crypto.randomBytes(48).toString('hex');
+    return cachedRawSecret;
+  }
+
   if (env.appSecret && env.appSecret.length >= 16) {
     cachedRawSecret = env.appSecret;
     return cachedRawSecret;

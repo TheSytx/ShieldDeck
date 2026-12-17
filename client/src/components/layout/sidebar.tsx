@@ -28,6 +28,7 @@ interface SidebarProps {
   onToggleCollapse: () => void;
   onOpenCommandPalette: () => void;
   username: string;
+  demoMode?: boolean;
   sseConnected: boolean;
   onLogout: () => void;
   versionInfo?: VersionInfoDto;
@@ -53,6 +54,7 @@ export function Sidebar({
   onToggleCollapse,
   onOpenCommandPalette,
   username,
+  demoMode = false,
   sseConnected,
   onLogout,
   versionInfo,
@@ -60,7 +62,7 @@ export function Sidebar({
 }: SidebarProps) {
   const displayVersion = versionInfo?.currentVersion
     ? `v${versionInfo.currentVersion}`
-    : 'v1.0.0';
+    : 'v1.2.0';
   const hasUpdate = Boolean(
     versionInfo?.updateAvailable && versionInfo.latestVersion,
   );
@@ -256,12 +258,18 @@ export function Sidebar({
                 <span
                   className={cn(
                     'h-1.5 w-1.5 rounded-full',
-                    sseConnected
-                      ? 'bg-[#10b981] shadow-[0_0_6px_#10b981]'
-                      : 'bg-zinc-600',
+                    demoMode
+                      ? 'bg-amber-400 shadow-[0_0_6px_#f59e0b]'
+                      : sseConnected
+                        ? 'bg-[#10b981] shadow-[0_0_6px_#10b981]'
+                        : 'bg-zinc-600',
                   )}
                 />
-                {sseConnected ? 'Live stream active' : 'Reconnecting...'}
+                {demoMode
+                  ? 'Read-only demo'
+                  : sseConnected
+                    ? 'Live stream active'
+                    : 'Reconnecting...'}
               </span>
             </div>
           )}
@@ -281,7 +289,9 @@ export function Sidebar({
                   <p className="truncate text-xs font-medium text-zinc-200">
                     {username}
                   </p>
-                  <p className="text-[10px] text-zinc-500">Administrator</p>
+                  <p className="text-[10px] text-zinc-500">
+                    {demoMode ? 'Read-only Demo' : 'Administrator'}
+                  </p>
                 </div>
               )}
             </div>

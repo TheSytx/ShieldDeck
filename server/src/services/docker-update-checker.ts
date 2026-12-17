@@ -9,6 +9,11 @@ import {
   resolveRegistryCredential,
 } from './registry-credentials.js';
 import {
+  persistVerifiedHostKey,
+  recordHostKeyMismatchAndAlert,
+} from './host-key.js';
+import {
+  HostKeyMismatchError,
   buildSshConfigFromEncrypted,
   execCommand,
   withSshClient,
@@ -535,13 +540,20 @@ export async function checkDockerTargetUpdates(options?: {
       if (!hasDockerTargets) continue;
 
       try {
-        await withSshClient(buildSshConfigFromEncrypted(srv), async (client) => {
-          const inspected = await inspectRemoteDockerContainers(client);
-          if (inspected.available) {
-            applyDockerInspectToTargets(srv.id, inspected.containers);
-          }
-        });
-      } catch {
+        await withSshClient(
+          buildSshConfigFromEncrypted(srv),
+          async (client, hostKey) => {
+            persistVerifiedHostKey(srv.id, srv, hostKey);
+            const inspected = await inspectRemoteDockerContainers(client);
+            if (inspected.available) {
+              applyDockerInspectToTargets(srv.id, inspected.containers);
+            }
+          },
+        );
+      } catch (err) {
+        if (err instanceof HostKeyMismatchError) {
+          await recordHostKeyMismatchAndAlert(srv, err, 'test');
+        }
         // Silently skip unreachable hosts during lightweight update checks
       }
     }

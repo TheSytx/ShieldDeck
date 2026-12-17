@@ -6,10 +6,15 @@ import { servers } from '../db/schema.js';
 import { encryptSecret } from '../lib/crypto.js';
 import { HttpError } from '../middleware/error-handler.js';
 import { discoverServerTargets } from '../services/discovery.js';
+import {
+  persistVerifiedHostKey,
+  recordHostKeyMismatchAndAlert,
+} from '../services/host-key.js';
 import { listServersWithStats, listTargetsWithStats } from '../services/queries.js';
 import { scanQueue } from '../services/scan-queue.js';
 import { scheduleManager } from '../services/scheduler.js';
 import {
+  HostKeyMismatchError,
   buildSshConfigFromEncrypted,
   testSshConnection,
 } from '../services/ssh-client.js';
@@ -39,6 +44,8 @@ const createServerSchema = z.object({
     .default('/srv,/opt,/home,/root,/var/www'),
   scheduleEnabled: z.boolean().default(false),
   scheduleCron: z.string().trim().optional().nullable(),
+  hostKeyFingerprint: z.string().trim().max(128).optional().nullable(),
+  hostKeyAlgorithm: z.string().trim().max(64).optional().nullable(),
 });
 
 const updateServerSchema = z.object({
@@ -52,6 +59,13 @@ const updateServerSchema = z.object({
   scanRoots: z.string().trim().optional(),
   scheduleEnabled: z.boolean().optional(),
   scheduleCron: z.string().trim().optional().nullable(),
+  hostKeyFingerprint: z.string().trim().max(128).optional().nullable(),
+  hostKeyAlgorithm: z.string().trim().max(64).optional().nullable(),
+});
+
+const trustHostKeySchema = z.object({
+  fingerprint: z.string().trim().min(8).max(128).optional(),
+  algorithm: z.string().trim().max(64).optional().nullable(),
 });
 
 serversRouter.get('/', (_req, res) => {
@@ -100,6 +114,11 @@ serversRouter.post('/', (req, res, next) => {
         scanRoots: parsed.scanRoots || '/srv,/opt,/home,/root,/var/www',
         scheduleEnabled: parsed.scheduleEnabled,
         scheduleCron: parsed.scheduleCron || null,
+        hostKeyFingerprint: parsed.hostKeyFingerprint || null,
+        hostKeyAlgorithm: parsed.hostKeyAlgorithm || null,
+        hostKeyVerifiedAt: parsed.hostKeyFingerprint ? now : null,
+        hostKeyMismatch: false,
+        hostKeyMismatchFingerprint: null,
         connectionStatus: 'unknown',
         createdAt: now,
         updatedAt: now,
@@ -159,6 +178,26 @@ serversRouter.put('/:id', (req, res, next) => {
         : null;
     }
 
+    const hostOrPortChanged =
+      (parsed.host !== undefined && parsed.host !== existing.host) ||
+      (parsed.port !== undefined && parsed.port !== existing.port);
+
+    if (parsed.hostKeyFingerprint) {
+      updateValues.hostKeyFingerprint = parsed.hostKeyFingerprint;
+      updateValues.hostKeyAlgorithm =
+        parsed.hostKeyAlgorithm ?? existing.hostKeyAlgorithm;
+      updateValues.hostKeyVerifiedAt = now;
+      updateValues.hostKeyMismatch = false;
+      updateValues.hostKeyMismatchFingerprint = null;
+    } else if (hostOrPortChanged) {
+      // Clear stale pinned key when host or port changes without a fresh test
+      updateValues.hostKeyFingerprint = null;
+      updateValues.hostKeyAlgorithm = null;
+      updateValues.hostKeyVerifiedAt = null;
+      updateValues.hostKeyMismatch = false;
+      updateValues.hostKeyMismatchFingerprint = null;
+    }
+
     db.update(servers).set(updateValues).where(eq(servers.id, id)).run();
     scheduleManager.reload();
 
@@ -195,6 +234,24 @@ serversRouter.post('/:id/test-connection', async (req, res, next) => {
     const result = await testSshConnection(buildSshConfigFromEncrypted(existing));
     const now = new Date().toISOString();
 
+    if (result.hostKeyMismatch && result.hostKeyFingerprint && existing.hostKeyFingerprint) {
+      await recordHostKeyMismatchAndAlert(
+        existing,
+        new HostKeyMismatchError(
+          existing.hostKeyFingerprint,
+          result.hostKeyFingerprint,
+          result.hostKeyAlgorithm ?? 'unknown',
+        ),
+        'test',
+      );
+      db.update(servers)
+        .set({ lastTestedAt: now, updatedAt: now })
+        .where(eq(servers.id, id))
+        .run();
+      res.json(result);
+      return;
+    }
+
     db.update(servers)
       .set({
         connectionStatus: result.ok ? 'online' : 'offline',
@@ -219,7 +276,54 @@ serversRouter.post('/:id/test-connection', async (req, res, next) => {
       .where(eq(servers.id, id))
       .run();
 
+    if (result.ok && result.hostKeyFingerprint) {
+      persistVerifiedHostKey(id, existing, {
+        fingerprint: result.hostKeyFingerprint,
+        algorithm: result.hostKeyAlgorithm ?? 'unknown',
+      });
+    }
+
     res.json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
+serversRouter.post('/:id/trust-host-key', (req, res, next) => {
+  try {
+    const id = Number(req.params.id);
+    const existing = db.select().from(servers).where(eq(servers.id, id)).get();
+    if (!existing) {
+      throw new HttpError(404, 'Server not found');
+    }
+
+    const parsed = trustHostKeySchema.parse(req.body ?? {});
+    const nextFingerprint =
+      parsed.fingerprint || existing.hostKeyMismatchFingerprint;
+
+    if (!nextFingerprint) {
+      throw new HttpError(
+        400,
+        'No pending host key fingerprint available to trust',
+      );
+    }
+
+    const now = new Date().toISOString();
+    db.update(servers)
+      .set({
+        hostKeyFingerprint: nextFingerprint,
+        hostKeyAlgorithm: parsed.algorithm ?? existing.hostKeyAlgorithm,
+        hostKeyVerifiedAt: now,
+        hostKeyMismatch: false,
+        hostKeyMismatchFingerprint: null,
+        lastError: null,
+        updatedAt: now,
+      })
+      .where(eq(servers.id, id))
+      .run();
+
+    const updated = listServersWithStats().find((s) => s.id === id);
+    res.json({ server: updated });
   } catch (err) {
     next(err);
   }

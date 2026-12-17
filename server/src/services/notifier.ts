@@ -222,6 +222,74 @@ export async function dispatchScanAlerts(payload: ScanAlertPayload): Promise<voi
   }
 }
 
+export async function dispatchHostKeyMismatchAlert(payload: {
+  serverName: string;
+  host: string;
+  port: number;
+  expectedFingerprint: string;
+  receivedFingerprint: string;
+  algorithm: string;
+  context: 'scan' | 'discover' | 'test';
+}): Promise<void> {
+  const channels = db
+    .select()
+    .from(notificationChannels)
+    .where(eq(notificationChannels.enabled, true))
+    .all();
+
+  if (channels.length === 0) return;
+
+  const now = new Date().toISOString();
+  const title = `SECURITY ALERT: SSH Host Key Mismatch on ${payload.serverName}`;
+  const lines = [
+    `Host: \`${payload.host}:${payload.port}\` · Context: **${payload.context}**`,
+    `Algorithm: \`${payload.algorithm}\``,
+    `Expected: \`${payload.expectedFingerprint}\``,
+    `Received: \`${payload.receivedFingerprint}\``,
+    '',
+    'Connection was blocked by ShieldDeck TOFU verification. Verify whether the host was reinstalled or investigate a potential MITM attack.',
+  ];
+
+  for (const channel of channels) {
+    try {
+      const config = JSON.parse(
+        decryptSecret(channel.encryptedConfig),
+      ) as NotificationConfig;
+      await deliverToChannel(
+        channel.type as NotificationChannelType,
+        config,
+        title,
+        lines,
+        {
+          event: 'ssh.host_key_mismatch',
+          severity: 'CRITICAL',
+          server: payload.serverName,
+          host: payload.host,
+          port: payload.port,
+          expectedFingerprint: payload.expectedFingerprint,
+          receivedFingerprint: payload.receivedFingerprint,
+          algorithm: payload.algorithm,
+          context: payload.context,
+          timestamp: now,
+        },
+        0xef4444,
+      );
+
+      db.update(notificationChannels)
+        .set({ lastSentAt: now, lastError: null, updatedAt: now })
+        .where(eq(notificationChannels.id, channel.id))
+        .run();
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Notification delivery failed';
+      db.update(notificationChannels)
+        .set({ lastError: message, updatedAt: now })
+        .where(eq(notificationChannels.id, channel.id))
+        .run();
+    }
+  }
+}
+
 export async function sendTestNotification(channelId: number): Promise<void> {
   const channel = db
     .select()

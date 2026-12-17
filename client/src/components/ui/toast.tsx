@@ -15,6 +15,18 @@ interface ToastContextValue {
 const ToastContext = React.createContext<ToastContextValue | null>(null);
 
 function dispatchSonnerToast(options: ToastOptions): void {
+  const isDemoReadOnly =
+    options.variant === 'error' &&
+    Boolean(options.description?.toLowerCase().includes('read-only demo mode'));
+
+  if (isDemoReadOnly) {
+    sonnerToast.info('Read-only demo mode', {
+      description: 'Changes are disabled in this live demo environment.',
+      duration: 3500,
+    });
+    return;
+  }
+
   const config = {
     description: options.description,
     duration: 4000,

@@ -16,6 +16,7 @@ import type { VulnerabilityDto } from '@shielddeck/shared';
 import { LayerBadge } from '@/components/layer-badge';
 import {
   ConnectionStatusBadge,
+  HostKeyMismatchBadge,
   KevBadge,
   NotScannedBadge,
   RebootRequiredBadge,
@@ -364,6 +365,13 @@ export function DashboardPage() {
                         {srv.name}
                       </span>
                       <ConnectionStatusBadge status={srv.connectionStatus} />
+                      {srv.hostKeyMismatch && (
+                        <HostKeyMismatchBadge
+                          expected={srv.hostKeyFingerprint}
+                          received={srv.hostKeyMismatchFingerprint}
+                          compact
+                        />
+                      )}
                       {srv.rebootRequired && (
                         <RebootRequiredBadge
                           pkgs={srv.rebootRequiredPkgs}

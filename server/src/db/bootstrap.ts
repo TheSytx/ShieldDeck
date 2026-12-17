@@ -47,6 +47,11 @@ export function bootstrapDatabase(): void {
       unused_kernels_json TEXT NOT NULL DEFAULT '[]',
       reboot_required INTEGER NOT NULL DEFAULT 0,
       reboot_required_pkgs_json TEXT NOT NULL DEFAULT '[]',
+      host_key_fingerprint TEXT,
+      host_key_algorithm TEXT,
+      host_key_verified_at TEXT,
+      host_key_mismatch INTEGER NOT NULL DEFAULT 0,
+      host_key_mismatch_fingerprint TEXT,
       docker_available INTEGER NOT NULL DEFAULT 0,
       schedule_enabled INTEGER NOT NULL DEFAULT 0,
       schedule_cron TEXT,
@@ -223,6 +228,11 @@ export function bootstrapDatabase(): void {
     'reboot_required_pkgs_json',
     "TEXT NOT NULL DEFAULT '[]'",
   );
+  ensureColumn('servers', 'host_key_fingerprint', 'TEXT');
+  ensureColumn('servers', 'host_key_algorithm', 'TEXT');
+  ensureColumn('servers', 'host_key_verified_at', 'TEXT');
+  ensureColumn('servers', 'host_key_mismatch', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn('servers', 'host_key_mismatch_fingerprint', 'TEXT');
   ensureColumn('targets', 'local_digest', 'TEXT');
   ensureColumn('targets', 'remote_digest', 'TEXT');
   ensureColumn('targets', 'update_available', 'INTEGER');

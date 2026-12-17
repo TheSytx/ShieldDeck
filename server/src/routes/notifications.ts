@@ -1,5 +1,5 @@
 import { desc, eq } from 'drizzle-orm';
-import { Router } from 'express';
+import { Router, type RequestHandler } from 'express';
 import { z } from 'zod';
 import type {
   NotificationChannelDto,
@@ -30,7 +30,11 @@ const channelSchema = z.object({
   secretHeader: z.string().trim().optional(),
 });
 
-const updateChannelSchema = channelSchema.partial();
+const updateChannelSchema = channelSchema
+  .extend({
+    provider: z.enum(['discord', 'telegram', 'webhook']).optional(),
+  })
+  .partial();
 
 function toDto(row: typeof notificationChannels.$inferSelect): NotificationChannelDto {
   let maskedTarget = 'Encrypted endpoint';
@@ -118,7 +122,13 @@ notificationsRouter.post('/', (req, res, next) => {
   }
 });
 
-notificationsRouter.put('/:id', (req, res, next) => {
+function nonEmptyString(val: string | undefined): string | undefined {
+  if (typeof val !== 'string') return undefined;
+  const trimmed = val.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+const handleUpdateChannel: RequestHandler = (req, res, next) => {
   try {
     const id = Number(req.params.id);
     const existing = db
@@ -131,21 +141,35 @@ notificationsRouter.put('/:id', (req, res, next) => {
     }
 
     const parsed = updateChannelSchema.parse(req.body);
-    const nextType = (parsed.type ?? existing.type) as NotificationChannelType;
+    const nextType = (parsed.type ??
+      parsed.provider ??
+      existing.type) as NotificationChannelType;
+
+    const nextWebhookUrl = nonEmptyString(parsed.webhookUrl);
+    const nextBotToken = nonEmptyString(parsed.botToken);
+    const nextChatId = nonEmptyString(parsed.chatId);
+    const nextSecretHeader = nonEmptyString(parsed.secretHeader);
 
     let encryptedConfig = existing.encryptedConfig;
+    const typeChanged = nextType !== existing.type;
     const hasConfigUpdate = Boolean(
-      parsed.webhookUrl || parsed.botToken || parsed.chatId || parsed.secretHeader,
+      nextWebhookUrl || nextBotToken || nextChatId || nextSecretHeader,
     );
-    if (hasConfigUpdate) {
-      const prevCfg = JSON.parse(
-        decryptSecret(existing.encryptedConfig),
-      ) as NotificationConfig;
+
+    if (hasConfigUpdate || typeChanged) {
+      let prevCfg: NotificationConfig = {};
+      try {
+        prevCfg = JSON.parse(
+          decryptSecret(existing.encryptedConfig),
+        ) as NotificationConfig;
+      } catch {
+        prevCfg = {};
+      }
       const merged = validateChannelConfig(nextType, {
-        webhookUrl: parsed.webhookUrl ?? prevCfg.webhookUrl,
-        botToken: parsed.botToken ?? prevCfg.botToken,
-        chatId: parsed.chatId ?? prevCfg.chatId,
-        secretHeader: parsed.secretHeader ?? prevCfg.secretHeader,
+        webhookUrl: nextWebhookUrl ?? prevCfg.webhookUrl,
+        botToken: nextBotToken ?? prevCfg.botToken,
+        chatId: nextChatId ?? prevCfg.chatId,
+        secretHeader: nextSecretHeader ?? prevCfg.secretHeader,
       });
       encryptedConfig = encryptSecret(JSON.stringify(merged));
     }
@@ -171,7 +195,10 @@ notificationsRouter.put('/:id', (req, res, next) => {
   } catch (err) {
     next(err);
   }
-});
+};
+
+notificationsRouter.patch('/:id', handleUpdateChannel);
+notificationsRouter.put('/:id', handleUpdateChannel);
 
 notificationsRouter.delete('/:id', (req, res, next) => {
   try {

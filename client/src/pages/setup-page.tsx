@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { Lock, ShieldCheck, User } from 'lucide-react';
+import { Check, Copy, KeyRound, Lock, ShieldCheck, User } from 'lucide-react';
 import { BrandLogo } from '@/components/brand-logo';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -11,12 +11,19 @@ export function SetupPage() {
   const queryClient = useQueryClient();
   const { toast } = useToast();
 
+  const [setupToken, setSetupToken] = React.useState('');
   const [username, setUsername] = React.useState('admin');
   const [password, setPassword] = React.useState('');
   const [confirmPassword, setConfirmPassword] = React.useState('');
+  const [copiedCmd, setCopiedCmd] = React.useState(false);
 
   const mutation = useMutation({
-    mutationFn: () => api.auth.setup({ username: username.trim(), password }),
+    mutationFn: () =>
+      api.auth.setup({
+        setupToken: setupToken.trim(),
+        username: username.trim(),
+        password,
+      }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['auth-status'] });
       toast({
@@ -36,6 +43,14 @@ export function SetupPage() {
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!setupToken.trim()) {
+      toast({
+        variant: 'error',
+        title: 'Setup token required',
+        description: 'Enter the one-time setup token from container logs.',
+      });
+      return;
+    }
     if (password.length < 8) {
       toast({
         variant: 'error',
@@ -71,6 +86,48 @@ export function SetupPage() {
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4">
+          <div className="space-y-1.5">
+            <label className="block text-xs font-medium text-zinc-300">
+              Setup Token
+            </label>
+            <div className="relative">
+              <KeyRound className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-zinc-500" />
+              <Input
+                required
+                autoComplete="off"
+                spellCheck={false}
+                value={setupToken}
+                onChange={(e) => setSetupToken(e.target.value)}
+                className="pl-9 font-mono text-xs"
+                placeholder="Paste one-time token from container logs"
+              />
+            </div>
+            <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-500">
+              <span>
+                Retrieve your one-time token from container logs:{' '}
+                <code className="rounded border border-[#222226] bg-[#09090b] px-1.5 py-0.5 font-mono text-[10.5px] text-zinc-300">
+                  docker logs shielddeck
+                </code>
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  void navigator.clipboard.writeText('docker logs shielddeck');
+                  setCopiedCmd(true);
+                  setTimeout(() => setCopiedCmd(false), 1800);
+                }}
+                className="inline-flex shrink-0 items-center gap-1 rounded border border-[#222226] bg-[#141417] px-1.5 py-0.5 text-[10.5px] text-zinc-400 transition-colors hover:border-[#2e2e34] hover:text-zinc-200"
+              >
+                {copiedCmd ? (
+                  <Check className="h-3 w-3 text-[#05d7a0]" />
+                ) : (
+                  <Copy className="h-3 w-3" />
+                )}
+                {copiedCmd ? 'Copied' : 'Copy'}
+              </button>
+            </div>
+          </div>
+
           <div className="space-y-1.5">
             <label className="block text-xs font-medium text-zinc-300">
               Admin Username

@@ -7,17 +7,20 @@ import {
   ChevronDown,
   Clock,
   Compass,
+  Fingerprint,
   Pencil,
   PlugZap,
   Plus,
   Radar,
   Search,
   Server,
+  ShieldAlert,
   Trash2,
 } from 'lucide-react';
 import type { ServerDto } from '@shielddeck/shared';
 import {
   ConnectionStatusBadge,
+  HostKeyMismatchBadge,
   KevBadge,
   NotScannedBadge,
   RebootRequiredBadge,
@@ -66,6 +69,8 @@ export function ServersPage() {
   const [serverToDelete, setServerToDelete] = React.useState<ServerDto | null>(
     null,
   );
+  const [serverToTrustKey, setServerToTrustKey] =
+    React.useState<ServerDto | null>(null);
   const [busyMap, setBusyMap] = React.useState<Record<string, boolean>>({});
 
   const serversQuery = useQuery({
@@ -169,6 +174,30 @@ export function ServersPage() {
       toast({
         variant: 'error',
         title: 'Failed to delete server',
+        description: err instanceof Error ? err.message : 'Request failed',
+      });
+    },
+  });
+
+  const trustHostKeyMutation = useMutation({
+    mutationFn: (server: ServerDto) =>
+      api.servers.trustHostKey(server.id, {
+        fingerprint: server.hostKeyMismatchFingerprint ?? undefined,
+      }),
+    onSuccess: (res) => {
+      setServerToTrustKey(null);
+      queryClient.invalidateQueries({ queryKey: ['servers'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+      toast({
+        variant: 'success',
+        title: 'New SSH host key trusted',
+        description: `${res.server.name} is now pinned to ${res.server.hostKeyFingerprint ?? 'the new fingerprint'}.`,
+      });
+    },
+    onError: (err) => {
+      toast({
+        variant: 'error',
+        title: 'Failed to trust host key',
         description: err instanceof Error ? err.message : 'Request failed',
       });
     },
@@ -294,30 +323,57 @@ export function ServersPage() {
             <Card key={server.id} className="overflow-hidden">
               <CardContent className="p-4 space-y-4">
                 <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0 space-y-1">
+                  <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <h2 className="truncate text-sm font-semibold text-zinc-100">
+                      <h2 className="max-w-full truncate text-sm font-semibold text-zinc-100">
                         {server.name}
                       </h2>
                       <ConnectionStatusBadge status={server.connectionStatus} />
+                      {server.hostKeyMismatch && (
+                        <HostKeyMismatchBadge
+                          expected={server.hostKeyFingerprint}
+                          received={server.hostKeyMismatchFingerprint}
+                        />
+                      )}
                       {server.rebootRequired && (
                         <RebootRequiredBadge pkgs={server.rebootRequiredPkgs} />
                       )}
+                      {!server.hostKeyMismatch && server.hostKeyFingerprint && (
+                        <InfoTooltip
+                          content={
+                            <div className="space-y-1">
+                              <p className="font-semibold text-zinc-100">
+                                Pinned SSH Host Key
+                                {server.hostKeyAlgorithm
+                                  ? ` (${server.hostKeyAlgorithm})`
+                                  : ''}
+                              </p>
+                              <p className="break-all font-mono text-[10.5px] text-[#05d7a0]">
+                                {server.hostKeyFingerprint}
+                              </p>
+                            </div>
+                          }
+                        >
+                          <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-[#222226] bg-[#09090b] text-zinc-400 hover:border-emerald-500/30 hover:text-[#05d7a0]">
+                            <Fingerprint className="h-3 w-3 shrink-0" />
+                          </span>
+                        </InfoTooltip>
+                      )}
                       {server.scheduleEnabled && server.scheduleCron && (
-                        <span className="inline-flex items-center gap-1 rounded border border-[#222226] bg-[#09090b] px-1.5 py-0.5 font-mono text-[10px] text-zinc-400">
-                          <Clock className="h-3 w-3 text-[#05d7a0]" />
+                        <span className="inline-flex shrink-0 items-center gap-1 rounded border border-[#222226] bg-[#09090b] px-1.5 py-0.5 font-mono text-[10px] text-zinc-400">
+                          <Clock className="h-3 w-3 shrink-0 text-[#05d7a0]" />
                           {server.scheduleCron}
                         </span>
                       )}
                     </div>
-                    <p className="font-mono text-xs text-zinc-400">
+                    <p className="truncate font-mono text-xs text-zinc-400">
                       {server.username}@{server.host}:{server.port}
                       {server.osName ? ` · ${server.osName}` : ''}
                       {server.activeKernel ? ` · ${server.activeKernel}` : ''}
                     </p>
                   </div>
 
-                  <div className="flex items-center gap-1">
+                  <div className="flex shrink-0 items-center gap-1">
                     <InfoTooltip content="Edit server">
                       <Button
                         variant="ghost"
@@ -416,7 +472,47 @@ export function ServersPage() {
                   />
                 )}
 
-                {server.lastError && (
+                {server.hostKeyMismatch && (
+                  <div className="space-y-2.5 rounded-md border border-red-500/35 bg-red-500/10 p-3 text-xs">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex min-w-0 items-start gap-2">
+                        <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />
+                        <div className="min-w-0 space-y-1">
+                          <p className="font-semibold text-red-300">
+                            SSH Host Key Mismatch Detected
+                          </p>
+                          <p className="text-[11px] leading-relaxed text-red-200/80">
+                            Connections are blocked because this host presented a different SSH key than its pinned TOFU fingerprint.
+                          </p>
+                        </div>
+                      </div>
+                      <Button
+                        size="sm"
+                        variant="destructive"
+                        className="h-7 shrink-0 px-2.5 text-[11px]"
+                        onClick={() => setServerToTrustKey(server)}
+                      >
+                        Trust New Fingerprint
+                      </Button>
+                    </div>
+                    <div className="space-y-1 rounded border border-red-500/25 bg-[#09090b] px-2.5 py-2 font-mono text-[10.5px]">
+                      <div className="break-all text-zinc-400">
+                        Expected:{' '}
+                        <span className="text-zinc-200">
+                          {server.hostKeyFingerprint ?? '—'}
+                        </span>
+                      </div>
+                      <div className="break-all text-red-400">
+                        Received:{' '}
+                        <span className="text-red-300">
+                          {server.hostKeyMismatchFingerprint ?? '—'}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {server.lastError && !server.hostKeyMismatch && (
                   <div className="rounded border border-red-500/30 bg-red-500/10 px-3 py-1.5 text-[11px] text-red-300">
                     {server.lastError}
                   </div>
@@ -476,6 +572,26 @@ export function ServersPage() {
         open={modalOpen}
         onOpenChange={setModalOpen}
         editingServer={editingServer}
+      />
+
+      <ConfirmDialog
+        open={Boolean(serverToTrustKey)}
+        onOpenChange={(open) => {
+          if (!open) setServerToTrustKey(null);
+        }}
+        title="Trust New SSH Host Key Fingerprint?"
+        description={
+          serverToTrustKey
+            ? `Only confirm this if you intentionally reinstalled or rotated SSH host keys on "${serverToTrustKey.name}" (${serverToTrustKey.host}).\n\nExpected: ${serverToTrustKey.hostKeyFingerprint ?? 'None'}\nReceived: ${serverToTrustKey.hostKeyMismatchFingerprint ?? 'Unknown'}`
+            : ''
+        }
+        confirmLabel="Trust New Fingerprint"
+        loading={trustHostKeyMutation.isPending}
+        onConfirm={() => {
+          if (serverToTrustKey) {
+            trustHostKeyMutation.mutate(serverToTrustKey);
+          }
+        }}
       />
 
       <ConfirmDialog

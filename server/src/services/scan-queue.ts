@@ -31,6 +31,10 @@ import {
   inspectRemoteDockerContainers,
 } from './docker-update-checker.js';
 import {
+  persistVerifiedHostKey,
+  recordHostKeyMismatchAndAlert,
+} from './host-key.js';
+import {
   detectUnusedKernelsFromDpkgStatus,
   filterFindingsByActiveKernel,
   mergeUnusedKernelLists,
@@ -46,12 +50,14 @@ import {
   parseTargetMetadata,
 } from './queries.js';
 import {
+  HostKeyMismatchError,
   buildSshConfigFromEncrypted,
   detectRebootRequired,
   downloadRemoteDirectoryFiles,
   downloadRemoteFile,
   execCommand,
   withSshClient,
+  type VerifiedHostKey,
 } from './ssh-client.js';
 import {
   ensureTrivyDbFresh,
@@ -505,6 +511,28 @@ class ScanQueueManager {
             }
             return;
           }
+          if (discErr instanceof HostKeyMismatchError) {
+            const finishedAt = new Date().toISOString();
+            const durationMs = Date.now() - startMs;
+            appendLog(`[security] ${discErr.message}`);
+            db.update(scans)
+              .set({
+                status: 'failed',
+                progress: 100,
+                currentStep: 'Blocked: SSH Host Key Mismatch',
+                errorMessage: discErr.message,
+                durationMs,
+                finishedAt,
+                logsText: logsBuffer,
+              })
+              .where(eq(scans.id, scanId))
+              .run();
+            const failedDto = getScanDtoById(scanId);
+            if (failedDto) {
+              sseHub.broadcast('scan:completed', { scan: failedDto });
+            }
+            return;
+          }
           const msg =
             discErr instanceof Error
               ? discErr.message
@@ -573,12 +601,21 @@ class ScanQueueManager {
       if (osTargets.length > 0 || nodeTargets.length > 0 || dockerTargets.length > 0) {
         updateProgress(16, `Connecting to ${server.host} via SSH`);
         appendLog(`Establishing agentless SSH connection to ${server.username}@${server.host}:${server.port}...`);
-        const sshConfig = buildSshConfigFromEncrypted(server);
+        const latestServer =
+          db.select().from(servers).where(eq(servers.id, server.id)).get() ??
+          server;
+        const sshConfig = buildSshConfigFromEncrypted(latestServer);
+        let verifiedHostKey: VerifiedHostKey | null = null;
 
         await withSshClient(
           sshConfig,
-          async (client) => {
-            appendLog('SSH connection established. Collecting host metadata...');
+          async (client, hostKey) => {
+            verifiedHostKey = hostKey;
+            appendLog(
+              hostKey
+                ? `SSH connection established (host key verified: ${hostKey.algorithm} ${hostKey.fingerprint}). Collecting host metadata...`
+                : 'SSH connection established. Collecting host metadata...',
+            );
 
             try {
               const rebootStatus = await detectRebootRequired(client, signal);
@@ -796,6 +833,8 @@ class ScanQueueManager {
           },
           signal,
         );
+
+        persistVerifiedHostKey(server.id, latestServer, verifiedHostKey);
 
         db.update(servers)
           .set({
@@ -1118,19 +1157,30 @@ class ScanQueueManager {
         signal.aborted ||
         this.cancelledIds.has(scanId) ||
         (err instanceof Error && err.message === '__SCAN_CANCELLED__');
+      const isHostKeyMismatch = err instanceof HostKeyMismatchError;
       const errorMessage = isCancelled
         ? 'Scan cancelled by user'
         : err instanceof Error
           ? err.message
           : 'Scan failed unexpectedly';
 
-      appendLog(isCancelled ? '[cancelled] Scan cancelled by user.' : `[fatal] ${errorMessage}`);
+      appendLog(
+        isCancelled
+          ? '[cancelled] Scan cancelled by user.'
+          : isHostKeyMismatch
+            ? `[security] ${errorMessage}`
+            : `[fatal] ${errorMessage}`,
+      );
 
       db.update(scans)
         .set({
           status: isCancelled ? 'cancelled' : 'failed',
           progress: isCancelled ? 0 : 100,
-          currentStep: isCancelled ? 'Cancelled' : 'Failed',
+          currentStep: isCancelled
+            ? 'Cancelled'
+            : isHostKeyMismatch
+              ? 'Blocked: SSH Host Key Mismatch'
+              : 'Failed',
           targetsCompleted,
           errorMessage,
           durationMs,
@@ -1140,7 +1190,9 @@ class ScanQueueManager {
         .where(eq(scans.id, scanId))
         .run();
 
-      if (!isCancelled && errorMessage.toLowerCase().includes('ssh')) {
+      if (isHostKeyMismatch) {
+        await recordHostKeyMismatchAndAlert(server, err, 'scan');
+      } else if (!isCancelled && errorMessage.toLowerCase().includes('ssh')) {
         db.update(servers)
           .set({
             connectionStatus: 'offline',

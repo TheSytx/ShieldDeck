@@ -48,6 +48,13 @@ export const servers = sqliteTable('servers', {
   rebootRequiredPkgsJson: text('reboot_required_pkgs_json')
     .notNull()
     .default('[]'),
+  hostKeyFingerprint: text('host_key_fingerprint'),
+  hostKeyAlgorithm: text('host_key_algorithm'),
+  hostKeyVerifiedAt: text('host_key_verified_at'),
+  hostKeyMismatch: integer('host_key_mismatch', { mode: 'boolean' })
+    .notNull()
+    .default(false),
+  hostKeyMismatchFingerprint: text('host_key_mismatch_fingerprint'),
   dockerAvailable: integer('docker_available', { mode: 'boolean' })
     .notNull()
     .default(false),

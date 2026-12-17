@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 
 interface TopbarProps {
+  demoMode?: boolean;
   queue?: QueueStatusDto;
   serversCount: number;
   onScanAll: () => void;
@@ -24,6 +25,7 @@ const ROUTE_TITLES: Record<string, string> = {
 };
 
 export function Topbar({
+  demoMode = false,
   queue,
   serversCount,
   onScanAll,
@@ -66,6 +68,12 @@ export function Topbar({
         )}
         <ChevronRight className="h-3.5 w-3.5 text-zinc-600" />
         <span className="font-semibold text-zinc-100">{currentTitle}</span>
+        {demoMode && (
+          <span className="ml-2 inline-flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-0.5 text-[11px] font-medium text-amber-300">
+            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-400" />
+            Demo Mode · Read-only sample data
+          </span>
+        )}
       </div>
 
       {/* Right contextual actions */}

@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { BrandLogoMark } from '@/components/brand-logo';
 import { AppShell } from '@/components/layout/app-shell';
 import { Spinner } from '@/components/ui/spinner';
+import { useToast } from '@/components/ui/toast';
 import { api } from '@/lib/api';
 import { useLiveEvents } from '@/lib/sse-client';
 import { AnalyticsPage } from '@/pages/analytics-page';
@@ -19,6 +20,7 @@ import { VulnerabilitiesPage } from '@/pages/vulnerabilities-page';
 
 export function App() {
   const queryClient = useQueryClient();
+  const { toast } = useToast();
 
   const authQuery = useQuery({
     queryKey: ['auth-status'],
@@ -27,13 +29,21 @@ export function App() {
   });
 
   const authenticated = Boolean(authQuery.data?.authenticated);
-  const sseConnected = useLiveEvents(authenticated);
+  const demoMode = Boolean(authQuery.data?.demoMode);
+  const sseConnected = useLiveEvents(authenticated && !demoMode);
 
   const logoutMutation = useMutation({
     mutationFn: api.auth.logout,
     onSuccess: () => {
       queryClient.clear();
       queryClient.invalidateQueries({ queryKey: ['auth-status'] });
+    },
+    onError: (err) => {
+      toast({
+        variant: 'error',
+        title: 'Sign out failed',
+        description: err instanceof Error ? err.message : 'Request failed',
+      });
     },
   });
 
@@ -77,6 +87,7 @@ export function App() {
         element={
           <AppShell
             username={status.user.username}
+            demoMode={Boolean(status.demoMode)}
             sseConnected={sseConnected}
             onLogout={() => logoutMutation.mutate()}
           />

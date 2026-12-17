@@ -30,7 +30,7 @@ async function buildSettingsDto(): Promise<SettingsDto> {
       getSetting('global_schedule_cron') || DEFAULT_GLOBAL_CRON,
     ignoreUnfixedCves: getBooleanSetting('ignore_unfixed_cves', true),
     trivyDbUpdatedAt: getSetting('trivy_db_updated_at'),
-    trivyVersion: await getTrivyVersion(),
+    trivyVersion: env.demoMode ? '0.60.0 (demo)' : await getTrivyVersion(),
     trivyCacheDir: env.trivyCacheDir,
     cisaKevUpdatedAt: kevStatus.updatedAt,
     cisaKevCount: kevStatus.count,

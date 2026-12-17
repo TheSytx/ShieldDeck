@@ -1,5 +1,6 @@
 import cron, { type ScheduledTask } from 'node-cron';
 import { eq } from 'drizzle-orm';
+import { env } from '../config/env.js';
 import { db } from '../db/index.js';
 import { servers } from '../db/schema.js';
 import { getBooleanSetting, getSetting } from '../lib/settings-store.js';
@@ -19,6 +20,10 @@ class ScheduleManager {
       task.stop();
     }
     this.tasks.clear();
+
+    if (env.demoMode) {
+      return;
+    }
 
     // 1. Global schedule
     const globalEnabled = getBooleanSetting('global_schedule_enabled', false);

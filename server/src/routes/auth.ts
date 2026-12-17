@@ -3,8 +3,13 @@ import { eq } from 'drizzle-orm';
 import { Router } from 'express';
 import { z } from 'zod';
 import type { AuthStatusResponse } from '@shielddeck/shared';
+import { env } from '../config/env.js';
 import { db } from '../db/index.js';
 import { users } from '../db/schema.js';
+import {
+  invalidateSetupToken,
+  verifySetupToken,
+} from '../lib/setup-token.js';
 import {
   clearSession,
   createSession,
@@ -17,6 +22,7 @@ import { HttpError } from '../middleware/error-handler.js';
 export const authRouter = Router();
 
 const credentialsSchema = z.object({
+  setupToken: z.string().trim().min(1, 'Setup token is required'),
   username: z
     .string()
     .trim()
@@ -42,21 +48,43 @@ const changePasswordSchema = z.object({
     .max(128),
 });
 
-authRouter.get('/status', (req, res) => {
+function buildAuthStatus(req: Parameters<typeof resolveSessionUser>[0]): AuthStatusResponse {
+  if (env.demoMode) {
+    return {
+      needsSetup: false,
+      authenticated: true,
+      demoMode: true,
+      user: { id: 1, username: 'demo' },
+    };
+  }
   const needsSetup = !hasAdminUser();
   const user = needsSetup ? null : resolveSessionUser(req);
-  const payload: AuthStatusResponse = {
+  return {
     needsSetup,
     authenticated: Boolean(user),
+    demoMode: false,
     user,
   };
-  res.json(payload);
+}
+
+authRouter.get('/status', (req, res) => {
+  res.json(buildAuthStatus(req));
+});
+
+authRouter.get('/me', (req, res) => {
+  res.json(buildAuthStatus(req));
 });
 
 authRouter.post('/setup', async (req, res, next) => {
   try {
     if (hasAdminUser()) {
       throw new HttpError(409, 'Admin account has already been configured');
+    }
+
+    const rawToken =
+      typeof req.body?.setupToken === 'string' ? req.body.setupToken : '';
+    if (!verifySetupToken(rawToken)) {
+      throw new HttpError(403, 'Invalid setup token');
     }
 
     const parsed = credentialsSchema.parse(req.body);
@@ -73,11 +101,13 @@ authRouter.post('/setup', async (req, res, next) => {
       .returning({ id: users.id, username: users.username })
       .get();
 
+    invalidateSetupToken();
     createSession(created.id, res);
     res.status(201).json({
       user: created,
       authenticated: true,
       needsSetup: false,
+      demoMode: false,
     });
   } catch (err) {
     next(err);

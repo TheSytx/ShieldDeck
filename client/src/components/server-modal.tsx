@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { CheckCircle2, PlugZap, XCircle } from 'lucide-react';
+import { CheckCircle2, Fingerprint, PlugZap, ShieldAlert, XCircle } from 'lucide-react';
 import type { ServerDto, SshTestResult } from '@shielddeck/shared';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
@@ -49,10 +49,15 @@ export function ServerModal({
   const [scheduleEnabled, setScheduleEnabled] = React.useState(false);
   const [scheduleCron, setScheduleCron] = React.useState('0 3 * * *');
   const [testResult, setTestResult] = React.useState<SshTestResult | null>(null);
+  const [verifiedHostKey, setVerifiedHostKey] = React.useState<{
+    fingerprint: string;
+    algorithm: string;
+  } | null>(null);
 
   React.useEffect(() => {
     if (!open) return;
     setTestResult(null);
+    setVerifiedHostKey(null);
     if (editingServer) {
       setName(editingServer.name);
       setHost(editingServer.host);
@@ -94,6 +99,12 @@ export function ServerModal({
     },
     onSuccess: (res) => {
       setTestResult(res);
+      if (res.ok && res.hostKeyFingerprint) {
+        setVerifiedHostKey({
+          fingerprint: res.hostKeyFingerprint,
+          algorithm: res.hostKeyAlgorithm ?? 'unknown',
+        });
+      }
       if (editingServer && !credential.trim()) {
         queryClient.invalidateQueries({ queryKey: ['servers'] });
         queryClient.invalidateQueries({ queryKey: ['dashboard'] });
@@ -111,6 +122,10 @@ export function ServerModal({
         dockerVersion: null,
         rebootRequired: false,
         rebootRequiredPkgs: [],
+        hostKeyFingerprint: null,
+        hostKeyAlgorithm: null,
+        hostKeyMismatch: false,
+        expectedHostKeyFingerprint: null,
         message: err instanceof Error ? err.message : 'Connection test failed',
       });
     },
@@ -131,6 +146,8 @@ export function ServerModal({
           scanRoots: scanRoots.trim() || '/srv,/opt,/home,/root,/var/www',
           scheduleEnabled,
           scheduleCron: scheduleEnabled ? scheduleCron.trim() : null,
+          hostKeyFingerprint: verifiedHostKey?.fingerprint,
+          hostKeyAlgorithm: verifiedHostKey?.algorithm,
         });
       }
       return api.servers.create({
@@ -144,6 +161,8 @@ export function ServerModal({
         scanRoots: scanRoots.trim() || '/srv,/opt,/home,/root,/var/www',
         scheduleEnabled,
         scheduleCron: scheduleEnabled ? scheduleCron.trim() : null,
+        hostKeyFingerprint: verifiedHostKey?.fingerprint ?? null,
+        hostKeyAlgorithm: verifiedHostKey?.algorithm ?? null,
       });
     },
     onSuccess: () => {
@@ -215,7 +234,11 @@ export function ServerModal({
               <Input
                 required
                 value={host}
-                onChange={(e) => setHost(e.target.value)}
+                onChange={(e) => {
+                  setHost(e.target.value);
+                  setVerifiedHostKey(null);
+                  setTestResult(null);
+                }}
                 placeholder="203.0.113.42 or vps.example.com"
                 className="font-mono text-xs"
               />
@@ -233,7 +256,11 @@ export function ServerModal({
                 min={1}
                 max={65535}
                 value={port}
-                onChange={(e) => setPort(e.target.value)}
+                onChange={(e) => {
+                  setPort(e.target.value);
+                  setVerifiedHostKey(null);
+                  setTestResult(null);
+                }}
                 className="font-mono text-xs"
               />
             </div>
@@ -390,6 +417,27 @@ export function ServerModal({
             )}
           </div>
 
+          {editingServer?.hostKeyFingerprint && !testResult && (
+            <div className="rounded-md border border-[#222226] bg-[#09090b] p-3 text-xs">
+              <div className="flex items-start gap-2">
+                <Fingerprint className="mt-0.5 h-4 w-4 shrink-0 text-[#05d7a0]" />
+                <div className="min-w-0 flex-1 space-y-1">
+                  <p className="font-medium text-zinc-200">
+                    Pinned SSH Host Key
+                    {editingServer.hostKeyAlgorithm && (
+                      <span className="ml-1.5 font-mono text-[10.5px] font-normal text-zinc-400">
+                        ({editingServer.hostKeyAlgorithm})
+                      </span>
+                    )}
+                  </p>
+                  <p className="break-all font-mono text-[11px] text-zinc-400">
+                    {editingServer.hostKeyFingerprint}
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
+
           {testResult && (
             <div
               className={`rounded-md border p-3 text-xs ${
@@ -401,10 +449,12 @@ export function ServerModal({
               <div className="flex items-start gap-2">
                 {testResult.ok ? (
                   <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[#05d7a0]" />
+                ) : testResult.hostKeyMismatch ? (
+                  <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-[#ef4444]" />
                 ) : (
                   <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#ef4444]" />
                 )}
-                <div className="space-y-1">
+                <div className="min-w-0 flex-1 space-y-2">
                   <p className="font-medium">{testResult.message}</p>
                   {testResult.ok && (
                     <div className="flex flex-wrap gap-3 text-[11px] text-zinc-400">
@@ -418,6 +468,43 @@ export function ServerModal({
                       <span>Latency: {testResult.latencyMs}ms</span>
                     </div>
                   )}
+                  {testResult.ok && testResult.hostKeyFingerprint && (
+                    <div className="rounded border border-[#222226] bg-[#09090b] px-2.5 py-2">
+                      <div className="flex items-center gap-1.5 text-[10.5px] font-medium text-zinc-300">
+                        <Fingerprint className="h-3.5 w-3.5 shrink-0 text-[#05d7a0]" />
+                        <span>
+                          SSH Host Key Fingerprint
+                          {testResult.hostKeyAlgorithm
+                            ? ` (${testResult.hostKeyAlgorithm})`
+                            : ''}
+                        </span>
+                      </div>
+                      <p className="mt-1 break-all font-mono text-[11px] text-[#05d7a0]">
+                        {testResult.hostKeyFingerprint}
+                      </p>
+                      <p className="mt-1 text-[10.5px] text-zinc-500">
+                        This fingerprint will be pinned on save (TOFU) and verified on every future connection.
+                      </p>
+                    </div>
+                  )}
+                  {testResult.hostKeyMismatch &&
+                    testResult.expectedHostKeyFingerprint &&
+                    testResult.hostKeyFingerprint && (
+                      <div className="space-y-1 rounded border border-red-500/30 bg-[#09090b] px-2.5 py-2 font-mono text-[10.5px]">
+                        <div className="break-all text-zinc-400">
+                          Expected:{' '}
+                          <span className="text-zinc-200">
+                            {testResult.expectedHostKeyFingerprint}
+                          </span>
+                        </div>
+                        <div className="break-all text-red-400">
+                          Received:{' '}
+                          <span className="text-red-300">
+                            {testResult.hostKeyFingerprint}
+                          </span>
+                        </div>
+                      </div>
+                    )}
                 </div>
               </div>
             </div>

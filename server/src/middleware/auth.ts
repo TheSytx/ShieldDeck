@@ -64,6 +64,10 @@ export function clearSession(req: Request, res: Response): void {
 }
 
 export function resolveSessionUser(req: Request): AuthenticatedUser | null {
+  if (env.demoMode) {
+    return { id: 1, username: 'demo' };
+  }
+
   const sessionId = req.signedCookies?.[SESSION_COOKIE_NAME] as
     | string
     | undefined;
@@ -101,6 +105,11 @@ export function requireAuth(
   res: Response,
   next: NextFunction,
 ): void {
+  if (env.demoMode) {
+    req.user = { id: 1, username: 'demo' };
+    next();
+    return;
+  }
   const user = resolveSessionUser(req);
   if (!user) {
     res.status(401).json({ error: 'Authentication required' });
@@ -108,4 +117,24 @@ export function requireAuth(
   }
   req.user = user;
   next();
+}
+
+export function demoReadOnlyGuard(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): void {
+  if (!env.demoMode) {
+    next();
+    return;
+  }
+  const method = req.method.toUpperCase();
+  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') {
+    next();
+    return;
+  }
+  res.status(403).json({
+    error: 'Read-only demo mode — changes are disabled.',
+    demoMode: true,
+  });
 }

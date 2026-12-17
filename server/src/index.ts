@@ -8,8 +8,10 @@ import cookieParser from 'cookie-parser';
 import express from 'express';
 import { env } from './config/env.js';
 import { bootstrapDatabase } from './db/bootstrap.js';
+import { seedDemoDatabase } from './demo/seed-demo.js';
 import { getCookieSecret } from './lib/crypto.js';
-import { requireAuth } from './middleware/auth.js';
+import { initSetupToken } from './lib/setup-token.js';
+import { demoReadOnlyGuard, requireAuth } from './middleware/auth.js';
 import { errorHandler } from './middleware/error-handler.js';
 import { analyticsRouter } from './routes/analytics.js';
 import { authRouter } from './routes/auth.js';
@@ -28,8 +30,16 @@ import { cisaKevService } from './services/cisa-kev.js';
 import { scheduleManager } from './services/scheduler.js';
 
 bootstrapDatabase();
-cisaKevService.init();
-scheduleManager.reload();
+if (env.demoMode) {
+  seedDemoDatabase();
+  console.log(
+    '[ShieldDeck] Running in READ-ONLY DEMO MODE with isolated temporary SQLite database.',
+  );
+} else {
+  cisaKevService.init();
+  scheduleManager.reload();
+  initSetupToken();
+}
 
 const app = express();
 app.disable('x-powered-by');
@@ -37,6 +47,9 @@ app.set('trust proxy', 1);
 
 app.use(express.json({ limit: '2mb' }));
 app.use(cookieParser(getCookieSecret()));
+
+// Global read-only guard for DEMO_MODE (blocks all POST/PUT/PATCH/DELETE API calls)
+app.use('/api', demoReadOnlyGuard);
 
 // Public routes
 app.use('/api/health', healthRouter);

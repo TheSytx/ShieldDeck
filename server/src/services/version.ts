@@ -21,14 +21,14 @@ function compareSemver(a: string, b: string): number {
 }
 
 export async function getVersionInfo(forceRefresh = false): Promise<VersionInfoDto> {
-  if (env.disableUpdateCheck) {
+  if (env.disableUpdateCheck || env.demoMode) {
     return {
       currentVersion: env.appVersion,
-      latestVersion: null,
+      latestVersion: env.demoMode ? env.appVersion : null,
       updateAvailable: false,
       releaseUrl: null,
       publishedAt: null,
-      checkedAt: null,
+      checkedAt: env.demoMode ? new Date().toISOString() : null,
       disabled: true,
     };
   }

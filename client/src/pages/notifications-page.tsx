@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bell, Plus, Send, Trash2 } from 'lucide-react';
+import { Bell, Pencil, Plus, Send, Trash2 } from 'lucide-react';
 import type {
   NotificationChannelDto,
   NotificationChannelType,
@@ -37,12 +37,15 @@ export function NotificationsPage() {
   const { toast } = useToast();
 
   const [modalOpen, setModalOpen] = React.useState(false);
+  const [editingChannel, setEditingChannel] =
+    React.useState<NotificationChannelDto | null>(null);
   const [name, setName] = React.useState('');
   const [type, setType] = React.useState<NotificationChannelType>('discord');
   const [minSeverity, setMinSeverity] = React.useState<'CRITICAL' | 'HIGH'>(
     'HIGH',
   );
   const [fixableOnly, setFixableOnly] = React.useState(true);
+  const [newOnly, setNewOnly] = React.useState(true);
   const [webhookUrl, setWebhookUrl] = React.useState('');
   const [secretHeader, setSecretHeader] = React.useState('');
   const [botToken, setBotToken] = React.useState('');
@@ -57,36 +60,82 @@ export function NotificationsPage() {
   });
 
   const resetForm = () => {
+    setEditingChannel(null);
     setName('');
     setType('discord');
     setMinSeverity('HIGH');
     setFixableOnly(true);
+    setNewOnly(true);
     setWebhookUrl('');
     setSecretHeader('');
     setBotToken('');
     setChatId('');
   };
 
-  const createMutation = useMutation({
-    mutationFn: () =>
-      api.notifications.create({
+  const openEditModal = (ch: NotificationChannelDto) => {
+    setEditingChannel(ch);
+    setName(ch.name);
+    setType(ch.type);
+    setMinSeverity(ch.minSeverity);
+    setFixableOnly(ch.fixableOnly);
+    setNewOnly(ch.newOnly);
+    setWebhookUrl('');
+    setSecretHeader('');
+    setBotToken('');
+    setChatId('');
+    setModalOpen(true);
+  };
+
+  const saveMutation = useMutation({
+    mutationFn: () => {
+      if (editingChannel) {
+        return api.notifications.update(editingChannel.id, {
+          name: name.trim(),
+          type,
+          minSeverity,
+          fixableOnly,
+          newOnly,
+          webhookUrl:
+            type !== 'telegram' && webhookUrl.trim()
+              ? webhookUrl.trim()
+              : undefined,
+          secretHeader:
+            type === 'webhook' && secretHeader.trim()
+              ? secretHeader.trim()
+              : undefined,
+          botToken:
+            type === 'telegram' && botToken.trim()
+              ? botToken.trim()
+              : undefined,
+          chatId:
+            type === 'telegram' && chatId.trim() ? chatId.trim() : undefined,
+        });
+      }
+      return api.notifications.create({
         name: name.trim(),
         type,
         enabled: true,
         minSeverity,
         fixableOnly,
-        newOnly: true,
+        newOnly,
         webhookUrl: type !== 'telegram' ? webhookUrl.trim() : undefined,
-        secretHeader: type === 'webhook' ? secretHeader.trim() || undefined : undefined,
+        secretHeader:
+          type === 'webhook' ? secretHeader.trim() || undefined : undefined,
         botToken: type === 'telegram' ? botToken.trim() : undefined,
         chatId: type === 'telegram' ? chatId.trim() : undefined,
-      }),
+      });
+    },
     onSuccess: () => {
+      const wasEditing = Boolean(editingChannel);
       queryClient.invalidateQueries({ queryKey: ['notifications'] });
       toast({
         variant: 'success',
-        title: 'Notification channel added',
-        description: 'Webhook credentials encrypted with AES-256-GCM.',
+        title: wasEditing
+          ? 'Notification channel updated'
+          : 'Notification channel added',
+        description: wasEditing
+          ? 'Channel settings saved.'
+          : 'Webhook credentials encrypted with AES-256-GCM.',
       });
       setModalOpen(false);
       resetForm();
@@ -94,7 +143,9 @@ export function NotificationsPage() {
     onError: (err) => {
       toast({
         variant: 'error',
-        title: 'Failed to create channel',
+        title: editingChannel
+          ? 'Failed to update channel'
+          : 'Failed to create channel',
         description: err instanceof Error ? err.message : 'Request failed',
       });
     },
@@ -105,6 +156,13 @@ export function NotificationsPage() {
       api.notifications.update(id, { enabled }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['notifications'] });
+    },
+    onError: (err) => {
+      toast({
+        variant: 'error',
+        title: 'Failed to update channel',
+        description: err instanceof Error ? err.message : 'Request failed',
+      });
     },
   });
 
@@ -235,7 +293,7 @@ export function NotificationsPage() {
                     {ch.fixableOnly ? 'Fixable only' : 'All advisories'}
                   </span>
                   <span className="rounded border border-[#222226] bg-[#09090b] px-2 py-0.5">
-                    New CVEs only
+                    {ch.newOnly ? 'New CVEs only' : 'Every scan'}
                   </span>
                 </div>
 
@@ -263,6 +321,17 @@ export function NotificationsPage() {
                       )}
                       Send Test
                     </Button>
+                    <InfoTooltip content="Edit channel">
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        aria-label="Edit channel"
+                        onClick={() => openEditModal(ch)}
+                      >
+                        <Pencil className="h-3.5 w-3.5 shrink-0" />
+                        Edit
+                      </Button>
+                    </InfoTooltip>
                     <InfoTooltip content="Delete channel">
                       <Button
                         size="icon-sm"
@@ -282,11 +351,21 @@ export function NotificationsPage() {
         </div>
       )}
 
-      {/* Create Channel Modal */}
-      <Dialog open={modalOpen} onOpenChange={setModalOpen}>
+      {/* Create / Edit Channel Modal */}
+      <Dialog
+        open={modalOpen}
+        onOpenChange={(open) => {
+          setModalOpen(open);
+          if (!open) resetForm();
+        }}
+      >
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Add Notification Channel</DialogTitle>
+            <DialogTitle>
+              {editingChannel
+                ? 'Edit Notification Channel'
+                : 'Add Notification Channel'}
+            </DialogTitle>
             <DialogDescription>
               Webhook URLs and bot tokens are encrypted with AES-256-GCM before being saved to SQLite.
             </DialogDescription>
@@ -295,7 +374,7 @@ export function NotificationsPage() {
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              createMutation.mutate();
+              saveMutation.mutate();
             }}
             className="space-y-4"
           >
@@ -332,6 +411,12 @@ export function NotificationsPage() {
               </div>
             </div>
 
+            {editingChannel && editingChannel.type === type && (
+              <p className="rounded border border-[#222226] bg-[#09090b] px-2.5 py-1.5 font-mono text-[11px] text-zinc-400">
+                Current target: <span className="text-zinc-200">{editingChannel.maskedTarget}</span>
+              </p>
+            )}
+
             {type === 'telegram' ? (
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div className="space-y-1.5">
@@ -339,11 +424,15 @@ export function NotificationsPage() {
                     Bot Token
                   </label>
                   <Input
-                    required
+                    required={!editingChannel || editingChannel.type !== 'telegram'}
                     type="password"
                     value={botToken}
                     onChange={(e) => setBotToken(e.target.value)}
-                    placeholder="123456:ABC-DEF..."
+                    placeholder={
+                      editingChannel && editingChannel.type === 'telegram'
+                        ? 'Leave blank to keep existing'
+                        : '123456:ABC-DEF...'
+                    }
                     className="font-mono text-xs"
                   />
                 </div>
@@ -352,10 +441,14 @@ export function NotificationsPage() {
                     Chat ID
                   </label>
                   <Input
-                    required
+                    required={!editingChannel || editingChannel.type !== 'telegram'}
                     value={chatId}
                     onChange={(e) => setChatId(e.target.value)}
-                    placeholder="-1001234567890"
+                    placeholder={
+                      editingChannel && editingChannel.type === 'telegram'
+                        ? 'Leave blank to keep existing'
+                        : '-1001234567890'
+                    }
                     className="font-mono text-xs"
                   />
                 </div>
@@ -367,14 +460,16 @@ export function NotificationsPage() {
                     Webhook URL
                   </label>
                   <Input
-                    required
+                    required={!editingChannel || editingChannel.type !== type}
                     type="url"
                     value={webhookUrl}
                     onChange={(e) => setWebhookUrl(e.target.value)}
                     placeholder={
-                      type === 'discord'
-                        ? 'https://discord.com/api/webhooks/...'
-                        : 'https://hooks.example.com/security'
+                      editingChannel && editingChannel.type === type
+                        ? 'Leave blank to keep existing'
+                        : type === 'discord'
+                          ? 'https://discord.com/api/webhooks/...'
+                          : 'https://hooks.example.com/security'
                     }
                     className="font-mono text-xs"
                   />
@@ -388,7 +483,11 @@ export function NotificationsPage() {
                       type="password"
                       value={secretHeader}
                       onChange={(e) => setSecretHeader(e.target.value)}
-                      placeholder="Optional shared secret"
+                      placeholder={
+                        editingChannel && editingChannel.type === 'webhook'
+                          ? 'Leave blank to keep existing'
+                          : 'Optional shared secret'
+                      }
                     />
                   </div>
                 )}
@@ -430,16 +529,28 @@ export function NotificationsPage() {
               </div>
             </div>
 
+            <label className="flex h-9 cursor-pointer items-center justify-between rounded-md border border-[#222226] bg-[#09090b] px-3 text-xs text-zinc-200">
+              <span>Notify only on newly detected CVEs</span>
+              <Switch checked={newOnly} onCheckedChange={setNewOnly} />
+            </label>
+
             <DialogFooter>
               <Button
                 type="button"
                 variant="outline"
-                onClick={() => setModalOpen(false)}
+                onClick={() => {
+                  setModalOpen(false);
+                  resetForm();
+                }}
               >
                 Cancel
               </Button>
-              <Button type="submit" disabled={createMutation.isPending}>
-                {createMutation.isPending ? 'Saving...' : 'Create Channel'}
+              <Button type="submit" disabled={saveMutation.isPending}>
+                {saveMutation.isPending
+                  ? 'Saving...'
+                  : editingChannel
+                    ? 'Save Changes'
+                    : 'Create Channel'}
               </Button>
             </DialogFooter>
           </form>

@@ -10,11 +10,17 @@ import { api } from '@/lib/api';
 
 interface AppShellProps {
   username: string;
+  demoMode?: boolean;
   sseConnected: boolean;
   onLogout: () => void;
 }
 
-export function AppShell({ username, sseConnected, onLogout }: AppShellProps) {
+export function AppShell({
+  username,
+  demoMode = false,
+  sseConnected,
+  onLogout,
+}: AppShellProps) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { toast } = useToast();
@@ -31,7 +37,7 @@ export function AppShell({ username, sseConnected, onLogout }: AppShellProps) {
   const queueQuery = useQuery({
     queryKey: ['queue-status'],
     queryFn: api.scans.queueStatus,
-    refetchInterval: 15000,
+    refetchInterval: demoMode ? false : 15000,
   });
 
   const versionQuery = useQuery({
@@ -84,6 +90,7 @@ export function AppShell({ username, sseConnected, onLogout }: AppShellProps) {
         onToggleCollapse={() => setCollapsed((prev) => !prev)}
         onOpenCommandPalette={() => setPaletteOpen(true)}
         username={username}
+        demoMode={demoMode}
         sseConnected={sseConnected}
         onLogout={onLogout}
         versionInfo={versionQuery.data}
@@ -92,6 +99,7 @@ export function AppShell({ username, sseConnected, onLogout }: AppShellProps) {
 
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         <Topbar
+          demoMode={demoMode}
           queue={queueQuery.data}
           serversCount={serversCount}
           onScanAll={() => scanAllMutation.mutate()}

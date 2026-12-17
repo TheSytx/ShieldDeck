@@ -180,9 +180,16 @@ class CisaKevService {
     };
   }
 
+  private demoCountOverride: number | null = null;
+
+  seedDemoStatus(count: number, updatedAt: string): void {
+    this.demoCountOverride = count;
+    this.updatedAt = updatedAt;
+  }
+
   getStatus(): { count: number; updatedAt: string | null } {
     return {
-      count: this.entries.size,
+      count: this.demoCountOverride ?? this.entries.size,
       updatedAt: this.updatedAt ?? getSetting('cisa_kev_updated_at'),
     };
   }

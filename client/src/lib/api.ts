@@ -55,7 +55,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 export const api = {
   auth: {
     status: () => request<AuthStatusResponse>('/api/auth/status'),
-    setup: (body: { username: string; password: string }) =>
+    setup: (body: { username: string; password: string; setupToken: string }) =>
       request<AuthStatusResponse>('/api/auth/setup', {
         method: 'POST',
         body: JSON.stringify(body),
@@ -93,6 +93,8 @@ export const api = {
       scanRoots: string;
       scheduleEnabled: boolean;
       scheduleCron?: string | null;
+      hostKeyFingerprint?: string | null;
+      hostKeyAlgorithm?: string | null;
     }) =>
       request<{ server: ServerDto }>('/api/servers', {
         method: 'POST',
@@ -111,6 +113,8 @@ export const api = {
         scanRoots?: string;
         scheduleEnabled?: boolean;
         scheduleCron?: string | null;
+        hostKeyFingerprint?: string | null;
+        hostKeyAlgorithm?: string | null;
       },
     ) =>
       request<{ server: ServerDto }>(`/api/servers/${id}`, {
@@ -119,6 +123,14 @@ export const api = {
       }),
     remove: (id: number) =>
       request<{ ok: boolean }>(`/api/servers/${id}`, { method: 'DELETE' }),
+    trustHostKey: (
+      id: number,
+      body?: { fingerprint?: string; algorithm?: string | null },
+    ) =>
+      request<{ server: ServerDto }>(`/api/servers/${id}/trust-host-key`, {
+        method: 'POST',
+        body: JSON.stringify(body ?? {}),
+      }),
     testRaw: (body: {
       host: string;
       port: number;
@@ -294,7 +306,7 @@ export const api = {
       },
     ) =>
       request<{ channel: NotificationChannelDto }>(`/api/notifications/${id}`, {
-        method: 'PUT',
+        method: 'PATCH',
         body: JSON.stringify(body),
       }),
     remove: (id: number) =>

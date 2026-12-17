@@ -1,4 +1,4 @@
-import { RotateCw } from 'lucide-react';
+import { RotateCw, ShieldAlert } from 'lucide-react';
 import type {
   ScanStatus,
   ServerConnectionStatus,
@@ -143,23 +143,23 @@ export function ConnectionStatusBadge({
 }) {
   if (status === 'online') {
     return (
-      <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-[#05d7a0]">
-        <span className="h-1.5 w-1.5 rounded-full bg-[#10b981] shadow-[0_0_8px_#10b981]" />
+      <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-[#05d7a0]">
+        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#10b981] shadow-[0_0_8px_#10b981]" />
         Online
       </span>
     );
   }
   if (status === 'offline') {
     return (
-      <span className="inline-flex items-center gap-1.5 rounded-full border border-red-500/30 bg-red-500/10 px-2 py-0.5 text-[11px] font-medium text-red-400">
-        <span className="h-1.5 w-1.5 rounded-full bg-[#ef4444] shadow-[0_0_8px_#ef4444]" />
+      <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-red-500/30 bg-red-500/10 px-2 py-0.5 text-[11px] font-medium text-red-400">
+        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#ef4444] shadow-[0_0_8px_#ef4444]" />
         Offline
       </span>
     );
   }
   return (
-    <span className="inline-flex items-center gap-1.5 rounded-full border border-zinc-700 bg-zinc-800/70 px-2 py-0.5 text-[11px] font-medium text-zinc-400">
-      <span className="h-1.5 w-1.5 rounded-full bg-zinc-500" />
+    <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-zinc-700 bg-zinc-800/70 px-2 py-0.5 text-[11px] font-medium text-zinc-400">
+      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-zinc-500" />
       Untested
     </span>
   );
@@ -278,6 +278,69 @@ export function RebootRequiredBadge({
       >
         <RotateCw className="h-3 w-3 shrink-0" />
         <span>Reboot required</span>
+      </span>
+    </InfoTooltip>
+  );
+}
+
+export function HostKeyMismatchBadge({
+  expected,
+  received,
+  compact = false,
+  className,
+}: {
+  expected?: string | null;
+  received?: string | null;
+  compact?: boolean;
+  className?: string;
+}) {
+  const tooltipBody = (
+    <div className="space-y-1.5">
+      <p className="font-semibold text-red-300">SSH Host Key Mismatch</p>
+      <p className="text-[11px] text-zinc-400">
+        The remote host presented an unexpected SSH key. Connections are blocked until verified.
+      </p>
+      {expected && (
+        <div className="space-y-0.5 font-mono text-[10px]">
+          <div className="truncate text-zinc-400">
+            Expected: <span className="text-zinc-200">{expected}</span>
+          </div>
+          {received && (
+            <div className="truncate text-red-400">
+              Received: <span className="text-red-300">{received}</span>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+
+  if (compact) {
+    return (
+      <InfoTooltip content={tooltipBody}>
+        <span
+          aria-label="Host key mismatch"
+          className={cn(
+            'inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-red-500/35 bg-red-500/15 text-red-400',
+            className,
+          )}
+        >
+          <ShieldAlert className="h-3 w-3 shrink-0" />
+        </span>
+      </InfoTooltip>
+    );
+  }
+
+  return (
+    <InfoTooltip content={tooltipBody}>
+      <span
+        className={cn(
+          'inline-flex shrink-0 items-center gap-1 rounded-full border border-red-500/35 bg-red-500/15 px-2 py-0.5 text-[11px] font-medium leading-none text-red-300',
+          className,
+        )}
+      >
+        <ShieldAlert className="h-3 w-3 shrink-0 text-red-400" />
+        <span>Host Key Mismatch</span>
       </span>
     </InfoTooltip>
   );

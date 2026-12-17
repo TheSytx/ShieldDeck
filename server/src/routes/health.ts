@@ -10,6 +10,7 @@ healthRouter.get('/', (_req, res) => {
     status: 'ok',
     service: 'shielddeck',
     version: env.appVersion,
+    demoMode: env.demoMode,
     timestamp: new Date().toISOString(),
   });
 });

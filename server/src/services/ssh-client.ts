@@ -1,8 +1,73 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Client as Ssh2Client, type ConnectConfig, type SFTPWrapper } from 'ssh2';
 import type { SshAuthType, SshTestResult } from '@shielddeck/shared';
+import { env } from '../config/env.js';
 import { decryptSecret } from '../lib/crypto.js';
+
+export interface VerifiedHostKey {
+  fingerprint: string;
+  algorithm: string;
+}
+
+export class HostKeyMismatchError extends Error {
+  readonly expected: string;
+  readonly received: string;
+  readonly algorithm: string;
+
+  constructor(expected: string, received: string, algorithm: string) {
+    super(
+      `SSH host key mismatch: expected ${expected}, received ${received} (${algorithm}). Possible MITM attack or host reinstall.`,
+    );
+    this.name = 'HostKeyMismatchError';
+    this.expected = expected;
+    this.received = received;
+    this.algorithm = algorithm;
+  }
+}
+
+export function parseSshHostKey(keyBuffer: Buffer): VerifiedHostKey {
+  const hash = crypto
+    .createHash('sha256')
+    .update(keyBuffer)
+    .digest('base64')
+    .replace(/=+$/, '');
+  const fingerprint = `SHA256:${hash}`;
+
+  let algorithm = 'unknown';
+  if (keyBuffer.length >= 4) {
+    const algoLen = keyBuffer.readUInt32BE(0);
+    if (algoLen > 0 && algoLen <= 128 && 4 + algoLen <= keyBuffer.length) {
+      const candidate = keyBuffer.subarray(4, 4 + algoLen).toString('ascii');
+      if (/^[a-zA-Z0-9@._-]+$/.test(candidate)) {
+        algorithm = candidate;
+      }
+    }
+  }
+
+  return { fingerprint, algorithm };
+}
+
+export function verifyHostKeyAgainstPinned(
+  keyBuffer: Buffer,
+  expectedFingerprint?: string | null,
+): { ok: boolean; hostKey: VerifiedHostKey; mismatchError: HostKeyMismatchError | null } {
+  const hostKey = parseSshHostKey(keyBuffer);
+  const expected = expectedFingerprint?.trim() || null;
+  if (expected && hostKey.fingerprint !== expected) {
+    return {
+      ok: false,
+      hostKey,
+      mismatchError: new HostKeyMismatchError(
+        expected,
+        hostKey.fingerprint,
+        hostKey.algorithm,
+      ),
+    };
+  }
+  return { ok: true, hostKey, mismatchError: null };
+}
 
 export interface SshConnectionConfig {
   host: string;
@@ -11,6 +76,7 @@ export interface SshConnectionConfig {
   authType: SshAuthType;
   credential: string;
   passphrase?: string | null;
+  expectedHostKeyFingerprint?: string | null;
 }
 
 export interface ExecResult {
@@ -26,6 +92,7 @@ export function buildSshConfigFromEncrypted(server: {
   authType: string;
   encryptedCredential: string;
   encryptedPassphrase: string | null;
+  hostKeyFingerprint?: string | null;
 }): SshConnectionConfig {
   return {
     host: server.host,
@@ -36,16 +103,21 @@ export function buildSshConfigFromEncrypted(server: {
     passphrase: server.encryptedPassphrase
       ? decryptSecret(server.encryptedPassphrase)
       : null,
+    expectedHostKeyFingerprint: server.hostKeyFingerprint ?? null,
   };
 }
 
-function toConnectConfig(config: SshConnectionConfig): ConnectConfig {
+function toConnectConfig(
+  config: SshConnectionConfig,
+  hostVerifier: (key: Buffer) => boolean,
+): ConnectConfig {
   const base: ConnectConfig = {
     host: config.host,
     port: config.port || 22,
     username: config.username,
     readyTimeout: 15000,
     keepaliveInterval: 10000,
+    hostVerifier,
   };
 
   if (config.authType === 'password') {
@@ -62,14 +134,33 @@ function toConnectConfig(config: SshConnectionConfig): ConnectConfig {
 
 export async function withSshClient<T>(
   config: SshConnectionConfig,
-  fn: (client: Ssh2Client) => Promise<T>,
+  fn: (client: Ssh2Client, hostKey: VerifiedHostKey | null) => Promise<T>,
   signal?: AbortSignal,
 ): Promise<T> {
+  if (env.demoMode) {
+    throw new Error('Read-only demo mode — external SSH connections are disabled.');
+  }
   if (signal?.aborted) {
     throw new Error('__SCAN_CANCELLED__');
   }
 
   const client = new Ssh2Client();
+  let verifiedHostKey: VerifiedHostKey | null = null;
+  let mismatchError: HostKeyMismatchError | null = null;
+
+  const hostVerifier = (key: Buffer): boolean => {
+    const keyBuf = Buffer.isBuffer(key) ? key : Buffer.from(key);
+    const check = verifyHostKeyAgainstPinned(
+      keyBuf,
+      config.expectedHostKeyFingerprint,
+    );
+    verifiedHostKey = check.hostKey;
+    if (!check.ok && check.mismatchError) {
+      mismatchError = check.mismatchError;
+      return false;
+    }
+    return true;
+  };
 
   const onSessionAbort = () => {
     try {
@@ -112,6 +203,10 @@ export async function withSshClient<T>(
         settled = true;
         client.off('ready', onReady);
         signal?.removeEventListener('abort', onConnectAbort);
+        if (mismatchError) {
+          reject(mismatchError);
+          return;
+        }
         reject(signal?.aborted ? new Error('__SCAN_CANCELLED__') : err);
       };
 
@@ -120,15 +215,15 @@ export async function withSshClient<T>(
       signal?.addEventListener('abort', onConnectAbort, { once: true });
 
       try {
-        client.connect(toConnectConfig(config));
+        client.connect(toConnectConfig(config, hostVerifier));
       } catch (err) {
         settled = true;
         signal?.removeEventListener('abort', onConnectAbort);
-        reject(err);
+        reject(mismatchError ?? err);
       }
     });
 
-    return await fn(client);
+    return await fn(client, verifiedHostKey);
   } finally {
     signal?.removeEventListener('abort', onSessionAbort);
     try {
@@ -294,7 +389,7 @@ export async function downloadRemoteFile(
     const escaped = remotePath.replace(/'/g, `'\\''`);
     const res = await execCommand(
       client,
-      `test -f '${escaped}' && cat '${escaped}'`,
+      `test -r '${escaped}' && cat '${escaped}' 2>/dev/null`,
       30000,
       signal,
     );
@@ -319,7 +414,7 @@ export async function downloadRemoteDirectoryFiles(
   const escaped = remoteDir.replace(/'/g, `'\\''`);
   const listRes = await execCommand(
     client,
-    `if [ -d '${escaped}' ]; then find '${escaped}' -maxdepth 1 -type f 2>/dev/null | head -n ${maxFiles}; fi`,
+    `if [ -d '${escaped}' ] && [ -r '${escaped}' ] && [ -x '${escaped}' ]; then find '${escaped}' -maxdepth 1 -type f 2>/dev/null | head -n ${maxFiles} || true; fi`,
     15000,
     signal,
   );
@@ -429,7 +524,7 @@ export async function testSshConnection(
 ): Promise<SshTestResult> {
   const start = Date.now();
   try {
-    return await withSshClient(config, async (client) => {
+    return await withSshClient(config, async (client, hostKey) => {
       const osRes = await execCommand(client, 'cat /etc/os-release 2>/dev/null || true');
       const kernelRes = await execCommand(client, 'uname -sr 2>/dev/null || true');
       const dockerRes = await execCommand(
@@ -455,6 +550,10 @@ export async function testSshConnection(
         dockerVersion,
         rebootRequired: rebootStatus.rebootRequired,
         rebootRequiredPkgs: rebootStatus.rebootRequiredPkgs,
+        hostKeyFingerprint: hostKey?.fingerprint ?? null,
+        hostKeyAlgorithm: hostKey?.algorithm ?? null,
+        hostKeyMismatch: false,
+        expectedHostKeyFingerprint: config.expectedHostKeyFingerprint ?? null,
         message: dockerAvailable
           ? `Connected in ${latencyMs}ms (${parsedOs.osName ?? 'Linux'}, Docker ${dockerVersion})`
           : `Connected in ${latencyMs}ms (${parsedOs.osName ?? 'Linux'}, Docker unavailable)`,
@@ -462,6 +561,25 @@ export async function testSshConnection(
     });
   } catch (err) {
     const latencyMs = Date.now() - start;
+    if (err instanceof HostKeyMismatchError) {
+      return {
+        ok: false,
+        latencyMs,
+        osName: null,
+        osId: null,
+        osVersion: null,
+        kernel: null,
+        dockerAvailable: false,
+        dockerVersion: null,
+        rebootRequired: false,
+        rebootRequiredPkgs: [],
+        hostKeyFingerprint: err.received,
+        hostKeyAlgorithm: err.algorithm,
+        hostKeyMismatch: true,
+        expectedHostKeyFingerprint: err.expected,
+        message: err.message,
+      };
+    }
     const message =
       err instanceof Error ? err.message : 'Failed to establish SSH connection';
     return {
@@ -475,6 +593,10 @@ export async function testSshConnection(
       dockerVersion: null,
       rebootRequired: false,
       rebootRequiredPkgs: [],
+      hostKeyFingerprint: null,
+      hostKeyAlgorithm: null,
+      hostKeyMismatch: false,
+      expectedHostKeyFingerprint: config.expectedHostKeyFingerprint ?? null,
       message,
     };
   }

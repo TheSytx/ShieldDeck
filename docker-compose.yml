@@ -6,7 +6,7 @@ services:
     container_name: shielddeck
     restart: unless-stopped
     ports:
-      - "${BIND_IP:-0.0.0.0}:${PORT:-3000}:3000"
+      - "${BIND_IP:-127.0.0.1}:${PORT:-3000}:3000"
     environment:
       NODE_ENV: production
       PORT: 3000
@@ -14,8 +14,12 @@ services:
       TRIVY_CACHE_DIR: /app/data/trivy-cache
       # Optional: provide a fixed 32+ char secret; otherwise persisted in /app/data/.secret
       # APP_SECRET: change-me-to-a-long-random-hex-secret
-      # Set to true when serving behind HTTPS reverse proxy (Nginx, Caddy, Traefik)
+      # Optional: fix the one-time /setup token (otherwise auto-generated and printed in container logs)
+      # SETUP_TOKEN: change-me-one-time-setup-token
+      # Set to true when serving behind an HTTPS reverse proxy (Nginx, Caddy, Traefik, Cloudflare Tunnel)
       COOKIE_SECURE: "${COOKIE_SECURE:-false}"
+      # Set to true to launch an isolated, read-only live demo with sample data
+      DEMO_MODE: "${DEMO_MODE:-false}"
       # Set to true to disable periodic GitHub release update checks
       DISABLE_UPDATE_CHECK: "${DISABLE_UPDATE_CHECK:-false}"
     volumes:

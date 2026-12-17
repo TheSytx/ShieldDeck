@@ -13,6 +13,7 @@ import type {
 export interface AuthStatusResponse {
   needsSetup: boolean;
   authenticated: boolean;
+  demoMode?: boolean;
   user: {
     id: number;
     username: string;
@@ -53,6 +54,11 @@ export interface ServerDto {
   unusedKernels: string[];
   rebootRequired: boolean;
   rebootRequiredPkgs: string[];
+  hostKeyFingerprint: string | null;
+  hostKeyAlgorithm: string | null;
+  hostKeyVerifiedAt: string | null;
+  hostKeyMismatch: boolean;
+  hostKeyMismatchFingerprint: string | null;
   dockerAvailable: boolean;
   scheduleEnabled: boolean;
   scheduleCron: string | null;
@@ -80,6 +86,10 @@ export interface SshTestResult {
   dockerVersion: string | null;
   rebootRequired: boolean;
   rebootRequiredPkgs: string[];
+  hostKeyFingerprint: string | null;
+  hostKeyAlgorithm: string | null;
+  hostKeyMismatch: boolean;
+  expectedHostKeyFingerprint: string | null;
   message: string;
 }
 
@@ -287,6 +297,9 @@ export interface DashboardResponse {
     unusedKernels: string[];
     rebootRequired: boolean;
     rebootRequiredPkgs: string[];
+    hostKeyMismatch: boolean;
+    hostKeyFingerprint: string | null;
+    hostKeyMismatchFingerprint: string | null;
     connectionStatus: ServerConnectionStatus;
     lastScannedAt: string | null;
     pinnedTargets: number;
